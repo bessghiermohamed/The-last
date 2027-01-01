@@ -1,3 +1,5 @@
+import type { WorldWeather } from './types';
+
 export type SoundEffect =
   | 'click'
   | 'chime'
@@ -13,12 +15,27 @@ export type SoundEffect =
   | 'cutscene'
   | 'puzzleTick'
   | 'puzzleSolve'
-  | 'aiPulse';
+  | 'aiPulse'
+  | 'forge'
+  | 'coin'
+  | 'awaken';
 
 let audioCtx: AudioContext | null = null;
 let ambientGain: GainNode | null = null;
 let ambientOscA: OscillatorNode | null = null;
 let ambientOscB: OscillatorNode | null = null;
+let ambientFilter: BiquadFilterNode | null = null;
+
+const REGION_AMBIENT_PROFILES: Record<string, { freqA: number; freqB: number; cutoff: number }> = {
+  metro_rift: { freqA: 55, freqB: 82.41, cutoff: 210 },
+  crimson_market: { freqA: 73.42, freqB: 110, cutoff: 340 },
+  double_dungeon: { freqA: 49, freqB: 73.42, cutoff: 185 },
+  guild_gate: { freqA: 65.41, freqB: 98, cutoff: 270 },
+  hunter_academy: { freqA: 82.41, freqB: 123.47, cutoff: 390 },
+  frost_peaks: { freqA: 92.5, freqB: 138.59, cutoff: 430 },
+  sunken_harbor: { freqA: 58.27, freqB: 87.31, cutoff: 230 },
+  shadow_citadel: { freqA: 43.65, freqB: 65.41, cutoff: 170 },
+};
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -61,7 +78,12 @@ function playTone(
   osc.stop(now + duration + 0.03);
 }
 
-export function setAmbientSoundscape(enabled: boolean, muted: boolean): void {
+export function setAmbientSoundscape(
+  enabled: boolean,
+  muted: boolean,
+  regionId = 'metro_rift',
+  weather: WorldWeather = 'blue_rain'
+): void {
   const shouldPlay = enabled && !muted;
   if (!shouldPlay) {
     if (ambientGain && audioCtx) {
@@ -77,35 +99,79 @@ export function setAmbientSoundscape(enabled: boolean, muted: boolean): void {
   const ctx = getContext();
   if (!ctx) return;
 
+  const profile = REGION_AMBIENT_PROFILES[regionId] ?? REGION_AMBIENT_PROFILES.metro_rift;
+  const weatherCutShift =
+    weather === 'shard_storm' ? 95 : weather === 'blue_rain' ? 35 : weather === 'charged_mist' ? -25 : 0;
+  const targetCutoff = Math.max(120, profile.cutoff + weatherCutShift);
+
   try {
-    if (!ambientGain || !ambientOscA || !ambientOscB) {
+    if (!ambientGain || !ambientOscA || !ambientOscB || !ambientFilter) {
       ambientGain = ctx.createGain();
       ambientGain.gain.setValueAtTime(0.0001, ctx.currentTime);
 
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(240, ctx.currentTime);
+      ambientFilter = ctx.createBiquadFilter();
+      ambientFilter.type = 'lowpass';
+      ambientFilter.frequency.setValueAtTime(targetCutoff, ctx.currentTime);
 
       ambientOscA = ctx.createOscillator();
       ambientOscA.type = 'sine';
-      ambientOscA.frequency.setValueAtTime(55, ctx.currentTime);
+      ambientOscA.frequency.setValueAtTime(profile.freqA, ctx.currentTime);
 
       ambientOscB = ctx.createOscillator();
       ambientOscB.type = 'triangle';
-      ambientOscB.frequency.setValueAtTime(82.41, ctx.currentTime);
+      ambientOscB.frequency.setValueAtTime(profile.freqB, ctx.currentTime);
 
-      ambientOscA.connect(filter);
-      ambientOscB.connect(filter);
-      filter.connect(ambientGain);
+      ambientOscA.connect(ambientFilter);
+      ambientOscB.connect(ambientFilter);
+      ambientFilter.connect(ambientGain);
       ambientGain.connect(ctx.destination);
 
       ambientOscA.start();
       ambientOscB.start();
+    } else {
+      ambientOscA.frequency.setTargetAtTime(profile.freqA, ctx.currentTime, 0.9);
+      ambientOscB.frequency.setTargetAtTime(profile.freqB, ctx.currentTime, 0.9);
+      ambientFilter.frequency.setTargetAtTime(targetCutoff, ctx.currentTime, 0.9);
     }
 
-    ambientGain.gain.setTargetAtTime(0.022, ctx.currentTime, 0.6);
+    ambientGain.gain.setTargetAtTime(weather === 'shard_storm' ? 0.028 : 0.022, ctx.currentTime, 0.6);
   } catch {
     // ignore autoplay restriction
+  }
+}
+
+export function stopSpeech(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // ignore
+  }
+}
+
+export function speakArabicText(text: string, enabled: boolean, muted: boolean): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (!enabled || muted) {
+    stopSpeech();
+    return;
+  }
+  const cleaned = text.replace(/\s+/g, ' ').trim().slice(0, 620);
+  if (!cleaned) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.lang = 'ar-SA';
+    utterance.rate = 1.02;
+    utterance.pitch = 0.96;
+    utterance.volume = 0.9;
+    const voices = window.speechSynthesis.getVoices();
+    const arabicVoice = voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
+    if (arabicVoice) {
+      utterance.voice = arabicVoice;
+    }
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // ignore speech synthesis failures on restricted browsers
   }
 }
 
@@ -122,6 +188,22 @@ export function playSfx(effect: SoundEffect, muted: boolean): void {
       case 'chime':
         playTone(ctx, 587.33, 0.16, 'sine', 0.06, 0);
         playTone(ctx, 880, 0.24, 'triangle', 0.05, 0.08);
+        break;
+      case 'coin':
+        playTone(ctx, 987.77, 0.09, 'triangle', 0.055, 0);
+        playTone(ctx, 1318.51, 0.22, 'sine', 0.055, 0.07);
+        break;
+      case 'forge':
+        playTone(ctx, 210, 0.09, 'square', 0.065, 0, 95);
+        playTone(ctx, 1180, 0.26, 'triangle', 0.05, 0.04, 620);
+        playTone(ctx, 1480, 0.18, 'sine', 0.035, 0.08);
+        break;
+      case 'awaken':
+        playTone(ctx, 146.83, 0.5, 'triangle', 0.07, 0, 220);
+        playTone(ctx, 440, 0.22, 'sine', 0.06, 0.1);
+        playTone(ctx, 659.25, 0.26, 'sine', 0.065, 0.2);
+        playTone(ctx, 880, 0.45, 'triangle', 0.075, 0.32);
+        playTone(ctx, 1174.66, 0.52, 'sine', 0.07, 0.44);
         break;
       case 'cutscene':
         playTone(ctx, 110, 0.65, 'triangle', 0.06, 0, 73.42);

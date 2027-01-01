@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "PlayerSave": {
+      "title": "PlayerSave",
+      "description": "Compact cloud snapshot of a single player's RPG progress stored as native Firestore maps and bounded lists.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": { "type": "number" },
+        "playerName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "level": { "type": "number" },
+        "xp": { "type": "number" },
+        "rank": { "type": "string", "enum": ["E", "D", "C", "B", "A", "S"] },
+        "jobClass": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "hunterClassId": { "type": "string", "enum": ["none", "shadow", "storm", "rune"] },
+        "gold": { "type": "number" },
+        "shards": { "type": "number" },
+        "currentNodeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "currentRegionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "worldHour": { "type": "number" },
+        "worldDay": { "type": "number" },
+        "worldWeather": {
+          "type": "string",
+          "enum": ["clear", "blue_rain", "charged_mist", "shard_storm"]
+        },
+        "hp": { "type": "number" },
+        "mp": { "type": "number" },
+        "unspentPoints": { "type": "number" },
+        "stats": { "type": "object" },
+        "factions": { "type": "object" },
+        "inventory": { "type": "array" },
+        "unlockedSkills": { "type": "array" },
+        "solvedPuzzles": { "type": "array" },
+        "flags": { "type": "array" },
+        "claimedLoyaltyIds": { "type": "array" },
+        "defeatedBosses": { "type": "array" },
+        "affinities": { "type": "object" },
+        "questStatuses": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "schemaVersion",
+        "playerName",
+        "level",
+        "xp",
+        "rank",
+        "jobClass",
+        "hunterClassId",
+        "gold",
+        "shards",
+        "currentNodeId",
+        "currentRegionId",
+        "worldHour",
+        "worldDay",
+        "worldWeather",
+        "hp",
+        "mp",
+        "unspentPoints",
+        "stats",
+        "factions",
+        "inventory",
+        "unlockedSkills",
+        "solvedPuzzles",
+        "flags",
+        "claimedLoyaltyIds",
+        "defeatedBosses",
+        "affinities",
+        "questStatuses",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/playerSaves/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerSave" },
+      "description": "Owner-only cloud save snapshot synced across devices for each Google-authenticated player."
+    }
+  }
+}

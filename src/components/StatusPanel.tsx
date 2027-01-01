@@ -154,6 +154,10 @@ export function StatusPanel({
           <span className="text-[#8EA7C6]">الرصيد الذهبي</span>
           <span className="font-mono-num text-[#F0CB75] font-semibold">{player.gold}</span>
         </div>
+        <div className="flex items-center justify-between col-span-2">
+          <span className="text-[#8EA7C6]">شظايا الصدع</span>
+          <span className="font-mono-num text-[#8AC9FF] font-semibold">{player.shards ?? 0}</span>
+        </div>
       </div>
     </div>
   );

@@ -30,6 +30,65 @@ export type WorldTimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
 export type WorldWeather = 'clear' | 'blue_rain' | 'charged_mist' | 'shard_storm';
 
+export type FactionId = 'guild' | 'market' | 'academy' | 'wardens';
+
+export type FactionReputation = Record<FactionId, number>;
+
+export type HunterClassId = 'none' | 'shadow' | 'storm' | 'rune';
+
+export type DesktopLayoutPreset = 'balanced' | 'world_focus' | 'combat_focus';
+
+export interface ShopListing {
+  id: string;
+  station: 'karim_shop' | 'rashid_forge' | 'nadia_alchemy';
+  itemId: string;
+  name: string;
+  description: string;
+  goldCost: number;
+  shardCost: number;
+  factionId: FactionId;
+  minReputation?: number;
+  quantity?: number;
+  tag: string;
+}
+
+export interface LoyaltyRewardDef {
+  characterId: CharacterId;
+  threshold: number;
+  title: string;
+  description: string;
+  gold: number;
+  shards: number;
+  xp: number;
+  factionId: FactionId;
+  factionBonus: number;
+  statBonus?: Partial<Stats>;
+  itemId?: string;
+}
+
+export interface HunterClassDef {
+  id: Exclude<HunterClassId, 'none'>;
+  name: string;
+  roleTag: string;
+  description: string;
+  requiredLevel: number;
+  shardCost: number;
+  statBonus: Partial<Stats>;
+  activeSkillId: string;
+  passiveSkillId: string;
+  accentHex: string;
+}
+
+export interface RegionExplorationDef {
+  regionId: string;
+  bossId: string;
+  bossName: string;
+  bossRank: HunterRank;
+  encounterEnemyIds: string[];
+  factionId: FactionId;
+  discoveryLines: string[];
+}
+
 export interface CharacterProfile {
   id: CharacterId;
   name: string;
@@ -211,6 +270,7 @@ export interface Skill {
   powerMultiplier: number;
   description: string;
   unlocked: boolean;
+  level?: number;
   effectType?: 'damage' | 'pierce' | 'heal' | 'shield' | 'insight';
 }
 
@@ -222,6 +282,7 @@ export interface InventoryItem {
   quantity: number;
   description: string;
   equipped?: boolean;
+  upgradeLevel?: number;
   hpRestore?: number;
   mpRestore?: number;
   statBonus?: Partial<Stats>;
@@ -376,6 +437,8 @@ export interface PlayerState {
   ghostHp: number;
   mp: number;
   gold: number;
+  shards: number;
+  hunterClassId: HunterClassId;
   unspentPoints: number;
   stats: Stats;
   dayCycle: number;
@@ -422,6 +485,9 @@ export interface GameState {
   worldDay: number;
   worldWeather: WorldWeather;
   worldEvents: WorldEventEntry[];
+  factions: FactionReputation;
+  claimedLoyaltyIds: string[];
+  defeatedBosses: string[];
   npcChats: Partial<Record<CharacterId, NpcChatMessage[]>>;
   npcTalkedCount: number;
   solvedPuzzles: PuzzleId[];
@@ -435,6 +501,7 @@ export interface GameState {
   runSummary: RunSummary | null;
   muted: boolean;
   ambientOn: boolean;
+  narrationOn: boolean;
 }
 
 export interface WindowLayoutItem {

@@ -211,6 +211,77 @@ body {
   }
 }
 
+@keyframes weatherRain {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -4vh, 0) rotate(10deg);
+  }
+  15% {
+    opacity: 0.72;
+  }
+  85% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-40px, 112vh, 0) rotate(10deg);
+  }
+}
+
+@keyframes weatherMistDrift {
+  0%, 100% {
+    transform: translate3d(-6%, 0, 0);
+  }
+  50% {
+    transform: translate3d(6%, 0, 0);
+  }
+}
+
+@keyframes weatherMistReverse {
+  0%, 100% {
+    transform: translate3d(6%, 0, 0);
+  }
+  50% {
+    transform: translate3d(-6%, 0, 0);
+  }
+}
+
+@keyframes weatherShardFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -4vh, 0) rotate(22deg);
+  }
+  20% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-110px, 112vh, 0) rotate(22deg);
+  }
+}
+
+@keyframes fxPulseBanner {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
 .animate-sys-in {
   animation: sysSlideIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -228,6 +299,31 @@ body {
   will-change: transform, opacity;
 }
 
+.animate-weather-rain {
+  animation: weatherRain var(--dur, 1.3s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-weather-mist {
+  animation: weatherMistDrift var(--dur, 18s) ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-weather-mist-reverse {
+  animation: weatherMistReverse var(--dur, 22s) ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-weather-shard {
+  animation: weatherShardFall var(--dur, 2s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-fx-banner {
+  animation: fxPulseBanner 2.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
 .animate-cutscene-bg {
   animation: cutsceneFade 750ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -241,6 +337,11 @@ body {
   .animate-float-pop,
   .animate-sys-shake,
   .animate-rift-particle,
+  .animate-weather-rain,
+  .animate-weather-mist,
+  .animate-weather-mist-reverse,
+  .animate-weather-shard,
+  .animate-fx-banner,
   .animate-cutscene-bg,
   .animate-cutscene-text {
     animation: none !important;

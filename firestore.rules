@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStatMap(m) {
+      return m is map
+        && m.keys().hasAll(['str', 'agi', 'vit', 'int', 'per', 'wil'])
+        && m.keys().hasOnly(['str', 'agi', 'vit', 'int', 'per', 'wil'])
+        && m.str is number && m.str >= 1 && m.str <= 999
+        && m.agi is number && m.agi >= 1 && m.agi <= 999
+        && m.vit is number && m.vit >= 1 && m.vit <= 999
+        && m.int is number && m.int >= 1 && m.int <= 999
+        && m.per is number && m.per >= 1 && m.per <= 999
+        && m.wil is number && m.wil >= 1 && m.wil <= 999;
+    }
+
+    function isValidFactionMap(f) {
+      return f is map
+        && f.keys().hasAll(['guild', 'market', 'academy', 'wardens'])
+        && f.keys().hasOnly(['guild', 'market', 'academy', 'wardens'])
+        && f.guild is number && f.guild >= 0 && f.guild <= 100
+        && f.market is number && f.market >= 0 && f.market <= 100
+        && f.academy is number && f.academy >= 0 && f.academy <= 100
+        && f.wardens is number && f.wardens >= 0 && f.wardens <= 100;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 80));
+    }
+
+    function isValidInventoryList(arr) {
+      return arr is list
+        && arr.size() <= 40
+        && (arr.size() == 0 || (
+          arr[0] is map
+          && arr[0].keys().hasAll(['id', 'quantity'])
+          && arr[0].id is string && arr[0].id.size() <= 64
+          && arr[0].quantity is number && arr[0].quantity >= 0 && arr[0].quantity <= 999
+        ));
+    }
+
+    function isValidPlayerSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'schemaVersion', 'playerName', 'level', 'xp', 'rank',
+          'jobClass', 'hunterClassId', 'gold', 'shards',
+          'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
+          'hp', 'mp', 'unspentPoints', 'stats', 'factions',
+          'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
+          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'schemaVersion', 'playerName', 'level', 'xp', 'rank',
+          'jobClass', 'hunterClassId', 'gold', 'shards',
+          'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
+          'hp', 'mp', 'unspentPoints', 'stats', 'factions',
+          'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
+          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 40
+        && data.level is number && data.level >= 1 && data.level <= 99
+        && data.xp is number && data.xp >= 0 && data.xp <= 1000000
+        && data.rank is string && data.rank in ['E', 'D', 'C', 'B', 'A', 'S']
+        && data.jobClass is string && data.jobClass.size() >= 1 && data.jobClass.size() <= 60
+        && data.hunterClassId is string && data.hunterClassId in ['none', 'shadow', 'storm', 'rune']
+        && data.gold is number && data.gold >= 0 && data.gold <= 10000000
+        && data.shards is number && data.shards >= 0 && data.shards <= 1000000
+        && data.currentNodeId is string && data.currentNodeId.size() >= 1 && data.currentNodeId.size() <= 64
+        && data.currentRegionId is string && data.currentRegionId.size() >= 1 && data.currentRegionId.size() <= 64
+        && data.worldHour is number && data.worldHour >= 0 && data.worldHour <= 23
+        && data.worldDay is number && data.worldDay >= 1 && data.worldDay <= 9999
+        && data.worldWeather is string && data.worldWeather in ['clear', 'blue_rain', 'charged_mist', 'shard_storm']
+        && data.hp is number && data.hp >= 0 && data.hp <= 100000
+        && data.mp is number && data.mp >= 0 && data.mp <= 100000
+        && data.unspentPoints is number && data.unspentPoints >= 0 && data.unspentPoints <= 500
+        && isValidStatMap(data.stats)
+        && isValidFactionMap(data.factions)
+        && isValidInventoryList(data.inventory)
+        && isBoundedStringList(data.unlockedSkills, 30)
+        && isBoundedStringList(data.solvedPuzzles, 16)
+        && isBoundedStringList(data.flags, 100)
+        && isBoundedStringList(data.claimedLoyaltyIds, 32)
+        && isBoundedStringList(data.defeatedBosses, 20)
+        && data.affinities is map && data.affinities.keys().size() <= 20
+        && data.questStatuses is map && data.questStatuses.keys().size() <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /playerSaves/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'schemaVersion', 'playerName', 'level', 'xp', 'rank',
+          'jobClass', 'hunterClassId', 'gold', 'shards',
+          'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
+          'hp', 'mp', 'unspentPoints', 'stats', 'factions',
+          'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
+          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId);
+    }
+  }
+}

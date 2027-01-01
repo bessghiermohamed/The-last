@@ -3,9 +3,13 @@ import {
   CheckCircle2,
   Clock,
   CloudRain,
+  Coins,
   Compass,
   Film,
+  FlaskConical,
+  Gem,
   Gift,
+  Hammer,
   Hand,
   KeyRound,
   Lock,
@@ -13,8 +17,11 @@ import {
   MessageCircle,
   Newspaper,
   RefreshCw,
+  Shield,
   Sparkles,
+  Store,
   Sun,
+  Swords,
   User,
   Users,
   Wind,
@@ -27,10 +34,26 @@ import {
   WORLD_TIME_LABELS,
   WORLD_WEATHER_META,
 } from '../game/storyData';
-import { formatWorldClock, getTimeOfDay } from '../game/engine';
+import {
+  FACTION_META,
+  LOYALTY_REWARDS,
+  REGION_EXPLORATION,
+  SHOP_LISTINGS,
+  applyDiscount,
+  computeFactionDiscountPct,
+} from '../game/economyData';
+import {
+  formatWorldClock,
+  getItemSellPrice,
+  getTimeOfDay,
+  getUpgradeCost,
+} from '../game/engine';
 import type {
   CharacterId,
   CharacterProfile,
+  FactionId,
+  FactionReputation,
+  InventoryItem,
   PuzzleId,
   WorldEventEntry,
   WorldRegion,
@@ -48,16 +71,28 @@ interface WorldCharactersPanelProps {
   solvedPuzzles: PuzzleId[];
   currentChapter: number;
   playerLevel: number;
+  playerGold: number;
+  playerShards: number;
+  factions: FactionReputation;
+  inventory: InventoryItem[];
+  claimedLoyaltyIds: string[];
+  defeatedBosses: string[];
   onTravelRegion: (regionId: string) => void;
+  onExploreRegion: () => void;
+  onChallengeBoss: (regionId: string) => void;
   onAdvancePulse: () => void;
   onClaimEvent: (eventId: number) => void;
   onQuickGreetNpc: (characterId: CharacterId) => void;
   onOpenNpcChat: (characterId: CharacterId) => void;
+  onClaimLoyalty: (characterId: CharacterId) => void;
+  onPurchaseListing: (listingId: string) => void;
+  onUpgradeEquipment: (itemId: string) => void;
+  onSellItem: (itemId: string) => void;
   onOpenPuzzle: (puzzleId: PuzzleId) => void;
   onReplayCutscene: (chapter: number) => void;
 }
 
-type WorldTab = 'map' | 'characters' | 'pulse' | 'puzzles';
+type WorldTab = 'map' | 'characters' | 'market' | 'pulse' | 'puzzles';
 
 function WeatherIcon({ weather }: { weather: WorldWeather }) {
   if (weather === 'blue_rain') return <CloudRain className="w-3.5 h-3.5 text-[#7AC1FF]" />;
@@ -121,6 +156,19 @@ const PIN_SHORT_LABELS: Record<string, string> = {
   shadow_citadel: 'عرش الظل',
 };
 
+const STATION_META: Array<{
+  id: 'karim_shop' | 'rashid_forge' | 'nadia_alchemy';
+  label: string;
+  subtitle: string;
+  icon: typeof Store;
+}> = [
+  { id: 'karim_shop', label: 'متجر كريم', subtitle: 'مؤن وآثار نادرة بخصم السوق', icon: Store },
+  { id: 'rashid_forge', label: 'حدادة راشد', subtitle: 'طرق أسلحة ودروع بشظايا الصدع', icon: Hammer },
+  { id: 'nadia_alchemy', label: 'معمل ناديا', subtitle: 'جرعات وإكسيرات مركّزة', icon: FlaskConical },
+];
+
+const FACTION_IDS: FactionId[] = ['guild', 'market', 'academy', 'wardens'];
+
 export function WorldCharactersPanel({
   regions,
   characters,
@@ -132,29 +180,47 @@ export function WorldCharactersPanel({
   solvedPuzzles,
   currentChapter,
   playerLevel,
+  playerGold,
+  playerShards,
+  factions,
+  inventory,
+  claimedLoyaltyIds,
+  defeatedBosses,
   onTravelRegion,
+  onExploreRegion,
+  onChallengeBoss,
   onAdvancePulse,
   onClaimEvent,
   onQuickGreetNpc,
   onOpenNpcChat,
+  onClaimLoyalty,
+  onPurchaseListing,
+  onUpgradeEquipment,
+  onSellItem,
   onOpenPuzzle,
   onReplayCutscene,
 }: WorldCharactersPanelProps) {
   const [tab, setTab] = useState<WorldTab>('map');
   const [selectedRegionId, setSelectedRegionId] = useState<string>(currentRegionId);
   const [factionFilter, setFactionFilter] = useState<string>('all');
+  const [stationFilter, setStationFilter] = useState<'karim_shop' | 'rashid_forge' | 'nadia_alchemy'>('karim_shop');
   const [atlasFailed, setAtlasFailed] = useState(false);
 
   const selectedRegion =
     regions.find((r) => r.id === selectedRegionId) ??
     regions.find((r) => r.id === currentRegionId) ??
     regions[0];
+  const selectedExploreDef = selectedRegion ? REGION_EXPLORATION[selectedRegion.id] : undefined;
   const puzzleEntries = Object.values(PUZZLE_CATALOG);
   const timeOfDay = getTimeOfDay(worldHour);
   const weatherMeta = WORLD_WEATHER_META[worldWeather];
   const claimableEventsCount = worldEvents.filter(
     (e) => !e.claimed && (e.rewardGold || e.rewardXp)
   ).length;
+  const readyLoyaltyCount = characters.filter((c) => {
+    const def = LOYALTY_REWARDS.find((r) => r.characterId === c.id);
+    return def && c.affinity >= def.threshold && !claimedLoyaltyIds.includes(c.id);
+  }).length;
 
   const npcsAtSelectedRegion = selectedRegion
     ? characters.filter((c) => c.locationRegionId === selectedRegion.id)
@@ -167,6 +233,11 @@ export function WorldCharactersPanel({
   });
 
   const isSelectedHere = selectedRegion?.id === currentRegionId;
+  const upgradableGear = inventory.filter(
+    (item) => item.category === 'weapon' || item.category === 'armor' || item.category === 'relic'
+  );
+  const sellableItems = inventory.filter((item) => !item.equipped && item.quantity > 0);
+  const stationListings = SHOP_LISTINGS.filter((l) => l.station === stationFilter);
 
   return (
     <div className="p-3.5 sm:p-4 space-y-3.5">
@@ -199,12 +270,12 @@ export function WorldCharactersPanel({
         </button>
       </div>
 
-      {/* 4 Segmented Tabs */}
-      <div className="grid grid-cols-4 gap-1 bg-[#071021] p-1 rounded-sm border border-[#5CA8F8]/20">
+      {/* 5 Segmented Tabs */}
+      <div className="grid grid-cols-5 gap-1 bg-[#071021] p-1 rounded-sm border border-[#5CA8F8]/20">
         <button
           type="button"
           onClick={() => setTab('map')}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-[2px] transition-colors whitespace-nowrap ${
+          className={`flex items-center justify-center gap-1 py-1.5 text-[10.5px] rounded-[2px] transition-colors whitespace-nowrap ${
             tab === 'map'
               ? 'bg-[#173665] text-white font-medium border border-[#69B7FF]/45'
               : 'text-[#90A9C9] hover:text-white border border-transparent'
@@ -216,8 +287,21 @@ export function WorldCharactersPanel({
 
         <button
           type="button"
+          onClick={() => setTab('market')}
+          className={`flex items-center justify-center gap-1 py-1.5 text-[10.5px] rounded-[2px] transition-colors whitespace-nowrap ${
+            tab === 'market'
+              ? 'bg-[#173665] text-white font-medium border border-[#E5B85C]/55'
+              : 'text-[#90A9C9] hover:text-white border border-transparent'
+          }`}
+        >
+          <Store className="w-3.5 h-3.5" />
+          <span>السوق</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setTab('characters')}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-[2px] transition-colors whitespace-nowrap ${
+          className={`relative flex items-center justify-center gap-1 py-1.5 text-[10.5px] rounded-[2px] transition-colors whitespace-nowrap ${
             tab === 'characters'
               ? 'bg-[#173665] text-white font-medium border border-[#69B7FF]/45'
               : 'text-[#90A9C9] hover:text-white border border-transparent'
@@ -225,12 +309,17 @@ export function WorldCharactersPanel({
         >
           <Users className="w-3.5 h-3.5" />
           <span>السكان</span>
+          {readyLoyaltyCount > 0 ? (
+            <span className="font-mono-num text-[9px] text-[#F0CB75] font-bold">
+              {readyLoyaltyCount}
+            </span>
+          ) : null}
         </button>
 
         <button
           type="button"
           onClick={() => setTab('pulse')}
-          className={`relative flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-[2px] transition-colors whitespace-nowrap ${
+          className={`relative flex items-center justify-center gap-1 py-1.5 text-[10.5px] rounded-[2px] transition-colors whitespace-nowrap ${
             tab === 'pulse'
               ? 'bg-[#173665] text-white font-medium border border-[#69B7FF]/45'
               : 'text-[#90A9C9] hover:text-white border border-transparent'
@@ -248,7 +337,7 @@ export function WorldCharactersPanel({
         <button
           type="button"
           onClick={() => setTab('puzzles')}
-          className={`flex items-center justify-center gap-1 py-1.5 text-[11px] rounded-[2px] transition-colors whitespace-nowrap ${
+          className={`flex items-center justify-center gap-1 py-1.5 text-[10.5px] rounded-[2px] transition-colors whitespace-nowrap ${
             tab === 'puzzles'
               ? 'bg-[#173665] text-white font-medium border border-[#69B7FF]/45'
               : 'text-[#90A9C9] hover:text-white border border-transparent'
@@ -342,7 +431,7 @@ export function WorldCharactersPanel({
             })}
           </div>
 
-          {/* Selected Region Detail & Travel Card */}
+          {/* Selected Region Detail & Exploration/Boss Actions */}
           {selectedRegion ? (
             <div className="p-3.5 bg-[#09152B]/92 border border-[#5CA8F8]/28 rounded-sm space-y-2.5">
               <div className="flex items-start justify-between gap-2">
@@ -391,6 +480,39 @@ export function WorldCharactersPanel({
               <p className="text-[11px] text-[#A9CBEF] bg-[#061021]/80 border border-white/8 px-2.5 py-1.5 rounded-[2px] leading-relaxed">
                 نبض المكان: {selectedRegion.ambientActivity}
               </p>
+
+              {/* Real Region Exploration & Regional Boss Challenge */}
+              {isSelectedHere && selectedExploreDef ? (
+                <div className="p-2.5 bg-[#071326]/90 border border-[#E5B85C]/28 rounded-[2px] space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="text-[#E5C982] font-medium inline-flex items-center gap-1">
+                      <Swords className="w-3.5 h-3.5" />
+                      زعيم المنطقة: {selectedExploreDef.bossName} ({selectedExploreDef.bossRank})
+                    </span>
+                    {defeatedBosses.includes(selectedExploreDef.bossId) ? (
+                      <span className="text-[#7BE2BE]">تمت هزيمته</span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={onExploreRegion}
+                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#153A6E] hover:bg-[#1E4F94] border border-[#6FB8FF]/55 text-xs font-medium text-white rounded-[2px] transition-colors"
+                    >
+                      <Compass className="w-3.5 h-3.5 text-[#7DC2FF]" />
+                      <span>استكشف المنطقة</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChallengeBoss(selectedRegion.id)}
+                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#4B1A24] hover:bg-[#6A2332] border border-[#EF5E61]/55 text-xs font-medium text-[#FFE4E4] rounded-[2px] transition-colors"
+                    >
+                      <Swords className="w-3.5 h-3.5 text-[#FF8C8F]" />
+                      <span>تحدّي الزعيم</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               {/* Residents Currently Here */}
               <div className="space-y-1.5 pt-1">
@@ -441,7 +563,241 @@ export function WorldCharactersPanel({
         </div>
       ) : null}
 
-      {/* Tab 2: 12 Living NPCs Directory */}
+      {/* Tab 2: Living Economy (Shop, Forge, Alchemy, Gear Upgrades, Selling & 4 Factions) */}
+      {tab === 'market' ? (
+        <div className="space-y-3">
+          {/* Player Currency Bar */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="px-3 py-2 bg-[#09162B] border border-[#E5B85C]/30 rounded-sm flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[#C6D5E8]">
+                <Coins className="w-3.5 h-3.5 text-[#F0CB75]" />
+                <span>الذهب</span>
+              </span>
+              <span dir="ltr" className="font-mono-num font-semibold text-[#F0CB75]">
+                {playerGold}
+              </span>
+            </div>
+            <div className="px-3 py-2 bg-[#09162B] border border-[#67B7FF]/32 rounded-sm flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[#C6D5E8]">
+                <Gem className="w-3.5 h-3.5 text-[#7DC2FF]" />
+                <span>شظايا الصدع</span>
+              </span>
+              <span dir="ltr" className="font-mono-num font-semibold text-[#8AC9FF]">
+                {playerShards}
+              </span>
+            </div>
+          </div>
+
+          {/* 4 Faction Reputations */}
+          <div className="p-3 bg-[#081326]/90 border border-[#5CA8F8]/22 rounded-sm space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#E5C982] font-medium">سمعة الفصائل والخصومات</span>
+              <span className="text-[#8DA8C9]">تُخفّض الأسعار حتى 25%</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {FACTION_IDS.map((fid) => {
+                const meta = FACTION_META[fid];
+                const rep = factions[fid] ?? 0;
+                const discount = computeFactionDiscountPct(rep);
+                return (
+                  <div key={fid} className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[#D8E7F8] truncate">{meta.shortLabel}</span>
+                      <span className="inline-flex items-center gap-1.5 text-[#B5CAE4] whitespace-nowrap">
+                        <span dir="ltr" className="font-mono-num">{rep}%</span>
+                        <span className="text-[#7BE2BE]">خصم {discount}%</span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 bg-[#162238] rounded-[2px] overflow-hidden">
+                      <div
+                        className="h-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, rep))}%`,
+                          backgroundColor: meta.colorHex,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Station Switcher */}
+          <div className="grid grid-cols-3 gap-1.5">
+            {STATION_META.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setStationFilter(id)}
+                className={`py-2 px-2 rounded-[2px] border text-[11px] flex flex-col items-center gap-1 transition-colors ${
+                  stationFilter === id
+                    ? 'bg-[#173665] border-[#E5B85C]/60 text-white font-medium'
+                    : 'bg-[#081326] border-white/12 text-[#90A9C9] hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 text-[#E5B85C]" />
+                <span className="whitespace-nowrap">{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <p className="text-[11px] text-[#9AB2D1] px-1">
+            {STATION_META.find((s) => s.id === stationFilter)?.subtitle}
+          </p>
+
+          {/* Listings */}
+          <div className="space-y-2">
+            {stationListings.map((listing) => {
+              const rep = factions[listing.factionId] ?? 0;
+              const locked = Boolean(listing.minReputation && rep < listing.minReputation);
+              const goldCost = applyDiscount(listing.goldCost, rep);
+              const shardCost =
+                listing.shardCost > 0
+                  ? applyDiscount(listing.shardCost, factions.academy ?? 0)
+                  : 0;
+              const canAfford = playerGold >= goldCost && playerShards >= shardCost;
+              return (
+                <div
+                  key={listing.id}
+                  className={`p-3 rounded-sm border space-y-2 ${
+                    locked
+                      ? 'bg-[#071020]/75 border-white/10 opacity-75'
+                      : 'bg-[#09152B]/92 border-[#5CA8F8]/26'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h4 className="font-display text-xs sm:text-sm font-bold text-[#F3F8FE]">
+                          {listing.name}
+                        </h4>
+                        <span className="text-[10px] text-[#7DC2FF]">{listing.tag}</span>
+                      </div>
+                      <p className="text-[11px] text-[#B8CCE4] mt-0.5 leading-relaxed">
+                        {listing.description}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8">
+                    <div className="text-[11px] flex items-center gap-2.5">
+                      <span dir="ltr" className="font-mono-num text-[#F0CB75]">{goldCost} G</span>
+                      {shardCost > 0 ? (
+                        <span className="text-[#8AC9FF] inline-flex items-center gap-1">
+                          <span dir="ltr" className="font-mono-num">{shardCost}</span>
+                          <span>شظايا</span>
+                        </span>
+                      ) : null}
+                    </div>
+                    {locked ? (
+                      <span className="text-[10px] text-[#A2B3C9]">
+                        سمعة {FACTION_META[listing.factionId].shortLabel} {listing.minReputation}%
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => onPurchaseListing(listing.id)}
+                        className="px-3 py-1 text-[11px] font-semibold bg-[#E5B85C] hover:bg-[#F0C873] disabled:opacity-45 disabled:cursor-not-allowed text-[#07101F] rounded-[2px] transition-colors"
+                      >
+                        {stationFilter === 'rashid_forge'
+                          ? 'اطرق'
+                          : stationFilter === 'nadia_alchemy'
+                          ? 'حضّر'
+                          : 'شراء'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Upgrade Existing Gear on Forge */}
+          {stationFilter === 'rashid_forge' && upgradableGear.length > 0 ? (
+            <div className="space-y-2 pt-2 border-t border-[#5CA8F8]/20">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#E5C982]">
+                <Shield className="w-3.5 h-3.5" />
+                <span>صقل العتاد الحالي (حتى +5)</span>
+              </div>
+              {upgradableGear.map((item) => {
+                const upg = item.upgradeLevel ?? 0;
+                const cost = getUpgradeCost(item, factions.wardens ?? 0, factions.academy ?? 0);
+                const maxed = upg >= 5;
+                const canAfford = playerGold >= cost.gold && playerShards >= cost.shards;
+                return (
+                  <div
+                    key={item.id}
+                    className="px-3 py-2 bg-[#081326]/90 border border-white/12 rounded-sm flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-[#F2F7FE]">
+                        {item.name}{' '}
+                        {upg > 0 ? (
+                          <span dir="ltr" className="font-mono-num text-[#F0CB75]">
+                            +{upg}
+                          </span>
+                        ) : null}
+                      </span>
+                      {!maxed ? (
+                        <div className="text-[10px] text-[#9AB2D1] inline-flex items-center gap-2">
+                          <span dir="ltr" className="font-mono-num">{cost.gold} G</span>
+                          <span className="inline-flex items-center gap-1">
+                            <span dir="ltr" className="font-mono-num">{cost.shards}</span>
+                            <span>شظايا</span>
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-[#7BE2BE]">الحد الأقصى</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={maxed || !canAfford}
+                      onClick={() => onUpgradeEquipment(item.id)}
+                      className="px-2.5 py-1 text-[11px] bg-[#173A70] hover:bg-[#225096] disabled:opacity-45 disabled:cursor-not-allowed border border-[#6FB8FF]/45 text-white rounded-[2px] whitespace-nowrap"
+                    >
+                      {maxed ? 'مكتمل' : 'تطوير +1'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Sell Spare Items */}
+          {stationFilter === 'karim_shop' && sellableItems.length > 0 ? (
+            <div className="space-y-1.5 pt-2 border-t border-[#5CA8F8]/20">
+              <p className="text-[11px] font-medium text-[#BBD2EE]">بيع الفائض لكريم</p>
+              {sellableItems.slice(0, 6).map((item) => {
+                const price = getItemSellPrice(item);
+                return (
+                  <div
+                    key={item.id}
+                    className="px-3 py-1.5 bg-[#071122]/85 border border-white/10 rounded-[2px] flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="text-[#DCE8F6] truncate">
+                      {item.name}{' '}
+                      <span dir="ltr" className="font-mono-num text-[#8DA8C9]">
+                        ×{item.quantity}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onSellItem(item.id)}
+                      className="px-2 py-0.5 bg-[#122640] hover:bg-[#1C3B63] border border-[#E5B85C]/35 text-[#F0CB75] rounded-[2px] font-mono-num whitespace-nowrap"
+                    >
+                      بيع +{price} G
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Tab 3: 12 Living NPCs Directory + Loyalty Rewards */}
       {tab === 'characters' ? (
         <div className="space-y-3">
           {/* Faction & Location Filter Strip */}
@@ -465,10 +821,18 @@ export function WorldCharactersPanel({
           <div className="space-y-2.5">
             {filteredCharacters.map((char) => {
               const region = regions.find((r) => r.id === char.locationRegionId);
+              const loyalty = LOYALTY_REWARDS.find((r) => r.characterId === char.id);
+              const loyaltyClaimed = claimedLoyaltyIds.includes(char.id);
+              const loyaltyReady = Boolean(loyalty && char.affinity >= loyalty.threshold && !loyaltyClaimed);
+
               return (
                 <div
                   key={char.id}
-                  className="p-3 rounded-sm border bg-[#09152B]/90 border-[#5CA8F8]/26 space-y-2"
+                  className={`p-3 rounded-sm border space-y-2 ${
+                    loyaltyReady
+                      ? 'bg-[#0C1D38]/95 border-[#E5B85C]/55'
+                      : 'bg-[#09152B]/90 border-[#5CA8F8]/26'
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <CharacterAvatar character={char} />
@@ -500,7 +864,9 @@ export function WorldCharactersPanel({
                       {/* Affinity Bar */}
                       <div>
                         <div className="flex items-center justify-between text-[10px] mb-0.5">
-                          <span className="text-[#9AB2D1]">المودة</span>
+                          <span className="text-[#9AB2D1]">
+                            المودة {loyalty ? `(هدية عند ${loyalty.threshold}%)` : ''}
+                          </span>
                           <span dir="ltr" className="font-mono-num text-[#F0CB75]">
                             {char.affinity}%
                           </span>
@@ -519,23 +885,40 @@ export function WorldCharactersPanel({
                     «{char.lastQuote}»
                   </p>
 
-                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/8">
-                    <button
-                      type="button"
-                      onClick={() => onQuickGreetNpc(char.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-[#0D1E3B] hover:bg-[#173564] border border-[#5CA8F8]/32 text-[#DCEBFF] rounded-[2px] transition-colors"
-                    >
-                      <Hand className="w-3 h-3 text-[#E5B85C]" />
-                      <span>تحية</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenNpcChat(char.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium bg-[#173A70] hover:bg-[#225096] border border-[#72BDFF]/55 text-white rounded-[2px] transition-colors"
-                    >
-                      <MessageCircle className="w-3 h-3" />
-                      <span>حوار مباشر</span>
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/8">
+                    <div>
+                      {loyaltyReady ? (
+                        <button
+                          type="button"
+                          onClick={() => onClaimLoyalty(char.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[10.5px] font-semibold bg-[#E5B85C] hover:bg-[#F0C873] text-[#07101F] rounded-[2px] transition-colors"
+                        >
+                          <Gift className="w-3 h-3" />
+                          <span>استلام مكافأة الولاء</span>
+                        </button>
+                      ) : loyaltyClaimed ? (
+                        <span className="text-[10px] text-[#7BE2BE]">تم استلام الولاء</span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onQuickGreetNpc(char.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] bg-[#0D1E3B] hover:bg-[#173564] border border-[#5CA8F8]/32 text-[#DCEBFF] rounded-[2px] transition-colors"
+                      >
+                        <Hand className="w-3 h-3 text-[#E5B85C]" />
+                        <span>تحية</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenNpcChat(char.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium bg-[#173A70] hover:bg-[#225096] border border-[#72BDFF]/55 text-white rounded-[2px] transition-colors"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>حوار مباشر</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -544,7 +927,7 @@ export function WorldCharactersPanel({
         </div>
       ) : null}
 
-      {/* Tab 3: Living World Pulse & Claimable Events */}
+      {/* Tab 4: Living World Pulse & Claimable Events */}
       {tab === 'pulse' ? (
         <div className="space-y-3">
           <div className="p-3 bg-[#081326]/90 border border-[#5CA8F8]/22 rounded-sm flex items-start justify-between gap-3">
@@ -639,7 +1022,7 @@ export function WorldCharactersPanel({
         </div>
       ) : null}
 
-      {/* Tab 4: Puzzles */}
+      {/* Tab 5: Puzzles */}
       {tab === 'puzzles' ? (
         <div className="space-y-3">
           {puzzleEntries.map((puzzle) => {

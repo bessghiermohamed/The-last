@@ -7,6 +7,7 @@ import {
   Sparkles,
   UserCheck,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { CutsceneOverlay } from './components/CutsceneOverlay';
 import { FloatingWindow } from './components/FloatingWindow';
 import { OutcomeModal, PauseModal } from './components/Modals';
@@ -20,8 +21,19 @@ import { SystemLogPanel } from './components/SystemLogPanel';
 import { SystemToasts } from './components/SystemToasts';
 import { TitleScreen } from './components/TitleScreen';
 import { TopVitalsBar } from './components/TopVitalsBar';
+import { WeatherOverlay } from './components/WeatherOverlay';
 import { WorldCharactersPanel } from './components/WorldCharactersPanel';
-import { playSfx, setAmbientSoundscape } from './game/audio';
+import {
+  auth,
+  loadCloudSave,
+  saveGameToCloud,
+  signInWithGoogle,
+  signOutAccount,
+  testConnection,
+  type CloudSavePayload,
+} from './firebase';
+import { playSfx, setAmbientSoundscape, speakArabicText, stopSpeech } from './game/audio';
+import { LOYALTY_REWARDS, REGIONAL_ENEMIES } from './game/economyData';
 import {
   SAVE_STORAGE_KEY,
   advanceQuestObjective,
@@ -29,8 +41,11 @@ import {
   allocateStatPoint,
   applyAiStoryTurn,
   applyNpcChatReply,
+  awakenHunterClass,
   calculateDerivedStats,
+  challengeRegionalBoss,
   chooseStoryOption,
+  claimLoyaltyReward,
   claimPuzzleReward,
   claimQuestReward,
   claimWorldEvent,
@@ -38,12 +53,18 @@ import {
   dismissToast,
   equipItem,
   executeCombatTurn,
+  exploreCurrentRegion,
   formatWorldClock,
   getTimeOfDay,
   greetNpcQuick,
+  hydrateStateFromCloudSave,
   parseGameState,
+  purchaseShopListing,
+  sellInventoryItem,
   serializeGameState,
   travelToRegion,
+  upgradeEquipment,
+  upgradeSkillLevel,
   useConsumableItem,
 } from './game/engine';
 import {
@@ -58,8 +79,10 @@ import type {
   AiStoryTurn,
   CharacterId,
   CutsceneData,
+  DesktopLayoutPreset,
   FloatingWindowId,
   GameState,
+  HunterClassId,
   NpcChatReply,
   PuzzleId,
   StatKey,
@@ -78,28 +101,108 @@ const RIFT_PARTICLES = [
   { left: '92%', bottom: '5%', size: 2, dur: '12s', delay: '-3s' },
 ];
 
-function computeDefaultDesktopLayout(viewportWidth: number): WindowLayoutMap {
+type WindowWidthMap = Record<FloatingWindowId, number>;
+
+function computePresetLayout(
+  preset: DesktopLayoutPreset,
+  viewportWidth: number
+): { layout: WindowLayoutMap; widths: WindowWidthMap } {
   const vw = Math.max(1280, viewportWidth);
-  const dockSpace = 76;
+  const dockSpace = 84;
   const sideMargin = 16;
   const gap = 16;
   const usable = vw - dockSpace - sideMargin;
-  const statusWidth = Math.min(316, Math.round(usable * 0.235));
-  const questsWidth = Math.min(358, Math.round(usable * 0.27));
-  const storyWidth = usable - statusWidth - questsWidth - gap * 2;
 
+  if (preset === 'world_focus') {
+    const worldW = Math.min(492, Math.round(usable * 0.37));
+    const statusW = Math.min(286, Math.round(usable * 0.215));
+    const storyW = Math.max(460, usable - worldW - statusW - gap * 2);
+    const worldX = sideMargin;
+    const storyX = worldX + worldW + gap;
+    const statusX = storyX + storyW + gap;
+    return {
+      layout: {
+        world: { open: true, x: worldX, y: 72, z: 15 },
+        story: { open: true, x: storyX, y: 72, z: 14 },
+        status: { open: true, x: statusX, y: 72, z: 13 },
+        quests: { open: false, x: worldX, y: 96, z: 12 },
+        skills: { open: false, x: worldX + 12, y: 108, z: 11 },
+        log: { open: false, x: statusX - 8, y: 120, z: 10 },
+      },
+      widths: {
+        world: worldW,
+        story: storyW,
+        status: statusW,
+        quests: 348,
+        skills: 356,
+        log: 324,
+      },
+    };
+  }
+
+  if (preset === 'combat_focus') {
+    const skillsW = Math.min(364, Math.round(usable * 0.275));
+    const statusW = Math.min(296, Math.round(usable * 0.22));
+    const storyW = Math.max(520, usable - skillsW - statusW - gap * 2);
+    const skillsX = sideMargin;
+    const storyX = skillsX + skillsW + gap;
+    const statusX = storyX + storyW + gap;
+    return {
+      layout: {
+        skills: { open: true, x: skillsX, y: 72, z: 13 },
+        story: { open: true, x: storyX, y: 72, z: 15 },
+        status: { open: true, x: statusX, y: 72, z: 14 },
+        quests: { open: false, x: skillsX, y: 96, z: 12 },
+        world: { open: false, x: storyX + 16, y: 72, z: 11 },
+        log: { open: false, x: statusX - 8, y: 120, z: 10 },
+      },
+      widths: {
+        skills: skillsW,
+        story: storyW,
+        status: statusW,
+        quests: 348,
+        world: 492,
+        log: 324,
+      },
+    };
+  }
+
+  const statusWidth = Math.min(304, Math.round(usable * 0.228));
+  const questsWidth = Math.min(348, Math.round(usable * 0.26));
+  const storyWidth = usable - statusWidth - questsWidth - gap * 2;
   const questsX = sideMargin;
   const storyX = questsX + questsWidth + gap;
   const statusX = storyX + storyWidth + gap;
 
   return {
-    quests: { open: true, x: questsX, y: 72, z: 12 },
-    story: { open: true, x: storyX, y: 72, z: 14 },
-    status: { open: true, x: statusX, y: 72, z: 13 },
-    world: { open: false, x: storyX + 18, y: 72, z: 19 },
-    skills: { open: false, x: questsX, y: 108, z: 18 },
-    log: { open: false, x: statusX - 8, y: 120, z: 17 },
+    layout: {
+      quests: { open: true, x: questsX, y: 72, z: 12 },
+      story: { open: true, x: storyX, y: 72, z: 14 },
+      status: { open: true, x: statusX, y: 72, z: 13 },
+      world: { open: false, x: storyX + 18, y: 72, z: 19 },
+      skills: { open: false, x: questsX, y: 108, z: 18 },
+      log: { open: false, x: statusX - 8, y: 120, z: 17 },
+    },
+    widths: {
+      quests: questsWidth,
+      story: storyWidth,
+      status: statusWidth,
+      world: 492,
+      skills: 356,
+      log: 324,
+    },
   };
+}
+
+function computePresetDesktopLayout(
+  preset: DesktopLayoutPreset,
+  viewportWidth: number
+): WindowLayoutMap {
+  return computePresetLayout(preset, viewportWidth).layout;
+}
+
+function computeDefaultDesktopLayout(viewportWidth: number): WindowLayoutMap {
+  return computePresetDesktopLayout('balanced', viewportWidth);
 }
 
 const DOCK_ITEMS: Array<{
@@ -153,14 +256,87 @@ export default function App() {
   const [npcChatError, setNpcChatError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [layoutPreset, setLayoutPreset] = useState<DesktopLayoutPreset>('balanced');
+  const [fxPulse, setFxPulse] = useState<{ id: number; label: string; sub: string } | null>(null);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [pendingCloudSave, setPendingCloudSave] = useState<Partial<CloudSavePayload> | null>(null);
   const hasDraggedRef = useRef(false);
   const zCounterRef = useRef(20);
   const toastTimerRef = useRef<Record<number, number>>({});
+  const cloudSyncTimerRef = useRef<number | null>(null);
+  const fxTimerRef = useRef<number | null>(null);
+  const lastNarratedKeyRef = useRef<string>('');
 
-  // Sync ambient soundscape with phase/muted/ambientOn
+  const triggerFxPulse = useCallback((label: string, sub: string) => {
+    setFxPulse({ id: Date.now(), label, sub });
+    if (fxTimerRef.current) window.clearTimeout(fxTimerRef.current);
+    fxTimerRef.current = window.setTimeout(() => setFxPulse(null), 2500);
+  }, []);
+
+  // Verify Firestore connection and subscribe to Firebase Auth
   useEffect(() => {
-    setAmbientSoundscape(game.phase === 'playing' && game.ambientOn, game.muted);
-  }, [game.phase, game.ambientOn, game.muted]);
+    testConnection().catch(() => {});
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setCloudUser(user);
+      if (!user) {
+        setCloudSyncStatus('idle');
+        setPendingCloudSave(null);
+        return;
+      }
+      try {
+        const remote = await loadCloudSave(user.uid);
+        if (remote) {
+          setPendingCloudSave(remote);
+          setCloudSyncStatus('synced');
+        } else {
+          setCloudSyncStatus('idle');
+        }
+      } catch {
+        setCloudSyncStatus('error');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Sync region- & weather-adaptive ambient soundscape
+  useEffect(() => {
+    setAmbientSoundscape(
+      game.phase === 'playing' && game.ambientOn,
+      game.muted,
+      game.currentRegionId,
+      game.worldWeather
+    );
+  }, [game.phase, game.ambientOn, game.muted, game.currentRegionId, game.worldWeather]);
+
+  // Arabic Web Speech Narration for active story / AI turn
+  useEffect(() => {
+    if (game.phase !== 'playing' || !game.narrationOn || game.muted || game.combat) {
+      stopSpeech();
+      return;
+    }
+    const key = game.activeAiTurn
+      ? `ai:${game.activeAiTurn.title}:${game.aiHistory.length}`
+      : `node:${game.currentNodeId}`;
+    if (lastNarratedKeyRef.current === key) return;
+    lastNarratedKeyRef.current = key;
+    if (game.activeAiTurn) {
+      speakArabicText(game.activeAiTurn.narrative.join(' '), true, false);
+    } else {
+      const node = STORY_NODES[game.currentNodeId];
+      if (node) {
+        speakArabicText(`${node.title}. ${node.body.slice(0, 2).join(' ')}`, true, false);
+      }
+    }
+  }, [
+    game.activeAiTurn,
+    game.aiHistory.length,
+    game.combat,
+    game.currentNodeId,
+    game.muted,
+    game.narrationOn,
+    game.phase,
+  ]);
 
   // Responsive breakpoint listener & auto-balance default floating layout before manual drags
   useEffect(() => {
@@ -201,6 +377,48 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [game]);
+
+  // Debounced Firestore Cloud Save when signed in
+  const cloudSaveSignature = useMemo(
+    () =>
+      JSON.stringify({
+        l: game.player.level,
+        x: game.player.xp,
+        g: game.player.gold,
+        sh: game.player.shards,
+        hc: game.player.hunterClassId,
+        n: game.currentNodeId,
+        r: game.currentRegionId,
+        u: game.player.unspentPoints,
+        st: game.player.stats,
+        f: game.factions,
+        inv: game.inventory.map((i) => `${i.id}:${i.quantity}:${i.equipped ? 1 : 0}:${i.upgradeLevel ?? 0}`),
+        sk: game.skills.filter((s) => s.unlocked).map((s) => `${s.id}:${s.level ?? 1}`),
+        ly: game.claimedLoyaltyIds,
+        bs: game.defeatedBosses,
+        pz: game.solvedPuzzles,
+        wd: game.worldDay,
+        wh: game.worldHour,
+      }),
+    [game]
+  );
+
+  useEffect(() => {
+    if (!cloudUser || game.phase === 'title' || pendingCloudSave) return;
+    if (cloudSyncTimerRef.current) window.clearTimeout(cloudSyncTimerRef.current);
+    cloudSyncTimerRef.current = window.setTimeout(async () => {
+      setCloudSyncStatus('syncing');
+      try {
+        await saveGameToCloud(cloudUser.uid, game);
+        setCloudSyncStatus('synced');
+      } catch {
+        setCloudSyncStatus('error');
+      }
+    }, 2000);
+    return () => {
+      if (cloudSyncTimerRef.current) window.clearTimeout(cloudSyncTimerRef.current);
+    };
+  }, [cloudSaveSignature, cloudUser, game, pendingCloudSave]);
 
   // Auto-dismiss System toasts
   useEffect(() => {
@@ -279,10 +497,22 @@ export default function App() {
     [game.muted]
   );
 
+  const handleApplyPreset = useCallback(
+    (preset: DesktopLayoutPreset) => {
+      playSfx('click', game.muted);
+      hasDraggedRef.current = false;
+      setLayoutPreset(preset);
+      setWindows(computePresetDesktopLayout(preset, window.innerWidth));
+      setFocusedWindow(preset === 'world_focus' ? 'world' : 'story');
+    },
+    [game.muted]
+  );
+
   const handleResetLayout = useCallback(() => {
     playSfx('chime', game.muted);
     hasDraggedRef.current = false;
-    setWindows(computeDefaultDesktopLayout(window.innerWidth));
+    setLayoutPreset('balanced');
+    setWindows(computePresetDesktopLayout('balanced', window.innerWidth));
     setFocusedWindow('story');
     setGame((prev) => (prev.phase === 'paused' ? { ...prev, phase: 'playing' } : prev));
   }, [game.muted]);
@@ -661,6 +891,141 @@ export default function App() {
     setGame((prev) => ({ ...prev, ambientOn: !prev.ambientOn }));
   }, []);
 
+  const handleToggleNarration = useCallback(() => {
+    setGame((prev) => {
+      const nextOn = !prev.narrationOn;
+      if (!nextOn) stopSpeech();
+      else lastNarratedKeyRef.current = '';
+      return { ...prev, narrationOn: nextOn };
+    });
+  }, []);
+
+  const handlePurchaseListing = useCallback((listingId: string) => {
+    setGame((prev) => {
+      const next = purchaseShopListing(prev, listingId);
+      if (next !== prev && next.player.gold < prev.player.gold) {
+        playSfx(listingId.startsWith('forge_') ? 'forge' : 'coin', prev.muted);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSellItem = useCallback((itemId: string) => {
+    setGame((prev) => {
+      const next = sellInventoryItem(prev, itemId);
+      if (next !== prev) playSfx('coin', prev.muted);
+      return next;
+    });
+  }, []);
+
+  const handleUpgradeEquipment = useCallback((itemId: string) => {
+    setGame((prev) => {
+      const next = upgradeEquipment(prev, itemId);
+      if (next !== prev && next.player.gold < prev.player.gold) {
+        playSfx('forge', prev.muted);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClaimLoyalty = useCallback(
+    (characterId: CharacterId) => {
+      setGame((prev) => {
+        const prevLv = prev.player.level;
+        const next = claimLoyaltyReward(prev, characterId);
+        if (next !== prev) {
+          playSfx(next.player.level > prevLv ? 'levelUp' : 'questComplete', prev.muted);
+          triggerFxPulse('مكافأة ولاء!', 'ارتفعت سمعتك وثروتك من الشظايا');
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleAwakenClass = useCallback(
+    (classId: Exclude<HunterClassId, 'none'>) => {
+      setGame((prev) => {
+        const next = awakenHunterClass(prev, classId);
+        if (next.player.hunterClassId !== prev.player.hunterClassId) {
+          playSfx('awaken', prev.muted);
+          triggerFxPulse('صحوة الصياد!', next.player.jobClass);
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleUpgradeSkill = useCallback((skillId: string) => {
+    setGame((prev) => {
+      const next = upgradeSkillLevel(prev, skillId);
+      if (next !== prev && next.player.gold < prev.player.gold) {
+        playSfx('levelUp', prev.muted);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleExploreRegion = useCallback(() => {
+    setGame((prev) => {
+      const next = exploreCurrentRegion(prev);
+      if (next.combat && !prev.combat) {
+        playSfx('warning', prev.muted);
+      } else {
+        playSfx('chime', prev.muted);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleChallengeBoss = useCallback((regionId: string) => {
+    setGame((prev) => {
+      const next = challengeRegionalBoss(prev, regionId);
+      if (next.combat && !prev.combat) {
+        playSfx('warning', prev.muted);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAuthClick = useCallback(async () => {
+    if (cloudUser) {
+      await signOutAccount().catch(() => {});
+      setCloudUser(null);
+      setPendingCloudSave(null);
+      setCloudSyncStatus('idle');
+      return;
+    }
+    try {
+      await signInWithGoogle();
+      playSfx('chime', game.muted);
+    } catch {
+      setCloudSyncStatus('error');
+    }
+  }, [cloudUser, game.muted]);
+
+  const handleAcceptCloudSave = useCallback(() => {
+    if (!pendingCloudSave) return;
+    playSfx('awaken', game.muted);
+    setGame((prev) => hydrateStateFromCloudSave(prev, pendingCloudSave));
+    setPendingCloudSave(null);
+    triggerFxPulse('تمت المزامنة السحابية', 'استعدت تقدمك من حسابك');
+  }, [game.muted, pendingCloudSave, triggerFxPulse]);
+
+  const handleOverwriteCloudWithLocal = useCallback(async () => {
+    if (!cloudUser) return;
+    setPendingCloudSave(null);
+    setCloudSyncStatus('syncing');
+    try {
+      await saveGameToCloud(cloudUser.uid, game);
+      setCloudSyncStatus('synced');
+      playSfx('chime', game.muted);
+    } catch {
+      setCloudSyncStatus('error');
+    }
+  }, [cloudUser, game]);
+
   const handleTogglePause = useCallback(() => {
     setGame((prev) => {
       if (prev.phase === 'playing') return { ...prev, phase: 'paused' };
@@ -741,10 +1106,16 @@ export default function App() {
     [game.player.stats, game.inventory]
   );
 
+  const { widths: desktopWidths } = useMemo(
+    () => computePresetLayout(layoutPreset, viewportWidth),
+    [layoutPreset, viewportWidth]
+  );
+
   const currentNode = STORY_NODES[game.currentNodeId] ?? STORY_NODES.prologue;
-  const activeSceneKey = game.combat
-    ? COMBAT_ENEMIES[game.combat.templateId]?.scene ?? currentNode.scene
-    : game.exploreSceneOverride ?? currentNode.scene;
+  const activeCombatTemplate = game.combat
+    ? COMBAT_ENEMIES[game.combat.templateId] ?? REGIONAL_ENEMIES[game.combat.templateId]
+    : undefined;
+  const activeSceneKey = activeCombatTemplate?.scene ?? game.exploreSceneOverride ?? currentNode.scene;
   const activeSceneImg = SCENE_IMAGES[activeSceneKey];
 
   const readyQuestCount = game.quests.filter((q) => q.status === 'completed').length;
@@ -757,6 +1128,15 @@ export default function App() {
   const activeChatNpc = activeNpcChatId
     ? game.characters.find((c) => c.id === activeNpcChatId) ?? null
     : null;
+  const activeChatLoyaltyDef = activeChatNpc
+    ? LOYALTY_REWARDS.find((r) => r.characterId === activeChatNpc.id)
+    : undefined;
+  const activeChatLoyaltyReady = Boolean(
+    activeChatNpc &&
+      activeChatLoyaltyDef &&
+      activeChatNpc.affinity >= activeChatLoyaltyDef.threshold &&
+      !game.claimedLoyaltyIds.includes(activeChatNpc.id)
+  );
 
   if (game.phase === 'title') {
     const canContinue = Boolean(savedState && savedState.phase !== 'title' && savedState.player.decisionsCount > 0);
@@ -778,10 +1158,9 @@ export default function App() {
     );
   }
 
-  const usableDesktop = Math.max(1280, viewportWidth) - 92;
-  const desktopWidthStatus = Math.min(316, Math.round(usableDesktop * 0.235));
-  const desktopWidthQuests = Math.min(358, Math.round(usableDesktop * 0.27));
-  const desktopWidthStory = Math.max(540, usableDesktop - desktopWidthStatus - desktopWidthQuests - 32);
+  const desktopWidthStatus = desktopWidths.status;
+  const desktopWidthQuests = desktopWidths.quests;
+  const desktopWidthStory = desktopWidths.story;
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#050912]">
@@ -813,6 +1192,49 @@ export default function App() {
         ))}
       </div>
 
+      {/* Live Compositor Weather Overlay */}
+      <WeatherOverlay weather={game.worldWeather} />
+
+      {/* Level-up / Awakening / Loyalty FX Banner */}
+      {fxPulse ? (
+        <div
+          key={fxPulse.id}
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[80] pointer-events-none px-5 py-2.5 bg-[#0A1830]/95 border border-[#E5B85C]/75 rounded-sm shadow-[0_12px_32px_rgba(2,6,16,0.7)] text-center animate-fx-banner"
+        >
+          <p className="font-display text-sm font-bold text-[#F6D480]">{fxPulse.label}</p>
+          <p className="text-[11px] text-[#DCE8F8]">{fxPulse.sub}</p>
+        </div>
+      ) : null}
+
+      {/* Cloud Save Conflict Prompt Banner */}
+      {pendingCloudSave && cloudUser ? (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[85] w-[min(92vw,460px)] px-4 py-3 system-window system-brackets system-brackets-gold rounded-sm flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="min-w-0">
+            <p className="font-display font-bold text-[#F0CB75]">تم العثور على حفظ سحابي</p>
+            <p className="text-[11px] text-[#C8D7EA]">
+              {pendingCloudSave.playerName ?? 'طارق'} · Lv.{pendingCloudSave.level ?? 1} ·{' '}
+              {pendingCloudSave.gold ?? 0} ذهب
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleAcceptCloudSave}
+              className="px-2.5 py-1 bg-[#E5B85C] hover:bg-[#F0C873] text-[#07101F] font-semibold rounded-[2px]"
+            >
+              استعادة
+            </button>
+            <button
+              type="button"
+              onClick={handleOverwriteCloudWithLocal}
+              className="px-2.5 py-1 bg-[#142D54] hover:bg-[#1E437A] border border-[#65B3FF]/40 text-[#DCEBFF] rounded-[2px]"
+            >
+              اعتماد المحلي
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Compact Top Perimeter Vitals Bar */}
       <TopVitalsBar
         player={game.player}
@@ -820,9 +1242,16 @@ export default function App() {
         worldDay={game.worldDay}
         muted={game.muted}
         ambientOn={game.ambientOn}
+        narrationOn={game.narrationOn}
+        layoutPreset={layoutPreset}
+        cloudUserLabel={cloudUser?.displayName?.split(' ')[0] ?? (cloudUser ? 'حسابي' : null)}
+        cloudSyncStatus={cloudSyncStatus}
         onToggleMute={handleToggleMute}
         onToggleAmbient={handleToggleAmbient}
+        onToggleNarration={handleToggleNarration}
+        onApplyPreset={handleApplyPreset}
         onResetLayout={handleResetLayout}
+        onAuthClick={handleAuthClick}
         onPause={handleTogglePause}
       />
 
@@ -988,7 +1417,7 @@ export default function App() {
               y={windows.skills.y}
               z={windows.skills.z}
               widthClass=""
-              widthPx={356}
+              widthPx={desktopWidths.skills}
               focused={focusedWindow === 'skills'}
               onFocus={bringToFront}
               onMove={handleMoveWindow}
@@ -997,8 +1426,16 @@ export default function App() {
               <SkillsInventoryPanel
                 skills={game.skills}
                 inventory={game.inventory}
+                playerLevel={game.player.level}
+                playerGold={game.player.gold}
+                playerShards={game.player.shards ?? 0}
+                hunterClassId={game.player.hunterClassId}
+                factions={game.factions}
                 onUseItem={handleUseItem}
                 onEquipItem={handleEquipItem}
+                onSellItem={handleSellItem}
+                onAwakenClass={handleAwakenClass}
+                onUpgradeSkill={handleUpgradeSkill}
               />
             </FloatingWindow>
           ) : null}
@@ -1034,7 +1471,7 @@ export default function App() {
               y={windows.world.y}
               z={windows.world.z}
               widthClass=""
-              widthPx={492}
+              widthPx={desktopWidths.world}
               maxHeightClass="max-h-[calc(100vh-90px)]"
               focused={focusedWindow === 'world'}
               onFocus={bringToFront}
@@ -1052,11 +1489,23 @@ export default function App() {
                 solvedPuzzles={game.solvedPuzzles}
                 currentChapter={currentNode.chapter}
                 playerLevel={game.player.level}
+                playerGold={game.player.gold}
+                playerShards={game.player.shards ?? 0}
+                factions={game.factions}
+                inventory={game.inventory}
+                claimedLoyaltyIds={game.claimedLoyaltyIds}
+                defeatedBosses={game.defeatedBosses}
                 onTravelRegion={handleTravelRegion}
+                onExploreRegion={handleExploreRegion}
+                onChallengeBoss={handleChallengeBoss}
                 onAdvancePulse={handleAdvanceWorldPulse}
                 onClaimEvent={handleClaimWorldEvent}
                 onQuickGreetNpc={handleQuickGreetNpc}
                 onOpenNpcChat={handleOpenNpcChat}
+                onClaimLoyalty={handleClaimLoyalty}
+                onPurchaseListing={handlePurchaseListing}
+                onUpgradeEquipment={handleUpgradeEquipment}
+                onSellItem={handleSellItem}
                 onOpenPuzzle={(id) => {
                   playSfx('click', game.muted);
                   setPendingChoiceAfterPuzzle(null);
@@ -1214,8 +1663,16 @@ export default function App() {
                 <SkillsInventoryPanel
                   skills={game.skills}
                   inventory={game.inventory}
+                  playerLevel={game.player.level}
+                  playerGold={game.player.gold}
+                  playerShards={game.player.shards ?? 0}
+                  hunterClassId={game.player.hunterClassId}
+                  factions={game.factions}
                   onUseItem={handleUseItem}
                   onEquipItem={handleEquipItem}
+                  onSellItem={handleSellItem}
+                  onAwakenClass={handleAwakenClass}
+                  onUpgradeSkill={handleUpgradeSkill}
                 />
               </FloatingWindow>
             ) : null}
@@ -1266,11 +1723,23 @@ export default function App() {
                   solvedPuzzles={game.solvedPuzzles}
                   currentChapter={currentNode.chapter}
                   playerLevel={game.player.level}
+                  playerGold={game.player.gold}
+                  playerShards={game.player.shards ?? 0}
+                  factions={game.factions}
+                  inventory={game.inventory}
+                  claimedLoyaltyIds={game.claimedLoyaltyIds}
+                  defeatedBosses={game.defeatedBosses}
                   onTravelRegion={handleTravelRegion}
+                  onExploreRegion={handleExploreRegion}
+                  onChallengeBoss={handleChallengeBoss}
                   onAdvancePulse={handleAdvanceWorldPulse}
                   onClaimEvent={handleClaimWorldEvent}
                   onQuickGreetNpc={handleQuickGreetNpc}
                   onOpenNpcChat={handleOpenNpcChat}
+                  onClaimLoyalty={handleClaimLoyalty}
+                  onPurchaseListing={handlePurchaseListing}
+                  onUpgradeEquipment={handleUpgradeEquipment}
+                  onSellItem={handleSellItem}
                   onOpenPuzzle={(id) => {
                     playSfx('click', game.muted);
                     setPendingChoiceAfterPuzzle(null);
@@ -1331,6 +1800,8 @@ export default function App() {
           suggestions={npcChatSuggestions[activeChatNpc.id] ?? []}
           loading={npcChatLoading}
           error={npcChatError}
+          loyaltyReady={activeChatLoyaltyReady}
+          onClaimLoyalty={() => handleClaimLoyalty(activeChatNpc.id)}
           onQuickGreet={() => handleQuickGreetNpc(activeChatNpc.id)}
           onSendMessage={handleSendNpcChatMessage}
           onClose={() => {

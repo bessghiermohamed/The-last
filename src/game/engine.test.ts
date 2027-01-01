@@ -7,11 +7,14 @@ import {
   allocateStatPoint,
   applyAiStoryTurn,
   applyNpcChatReply,
+  awakenHunterClass,
   calculateDerivedStats,
   calculateStatCheckChance,
+  challengeRegionalBoss,
   checkSystemCipherSequence,
   checkTempleSealSolution,
   chooseStoryOption,
+  claimLoyaltyReward,
   claimPuzzleReward,
   claimQuestReward,
   claimWorldEvent,
@@ -19,17 +22,24 @@ import {
   createInitialGameState,
   equipItem,
   executeCombatTurn,
+  exploreCurrentRegion,
   filterQuestsByCategory,
   getTimeOfDay,
   grantXpAndHandleLevelUp,
   greetNpcQuick,
+  hydrateStateFromCloudSave,
   parseGameState,
+  purchaseShopListing,
   resetDailyQuests,
+  sellInventoryItem,
   serializeGameState,
   startCombatEncounter,
   travelToRegion,
+  upgradeEquipment,
+  upgradeSkillLevel,
   useConsumableItem,
 } from './engine';
+import { applyDiscount, computeFactionDiscountPct } from './economyData';
 import { STORY_NODES } from './storyData';
 import type { GameState } from './types';
 
@@ -267,4 +277,116 @@ test('world event rewards are idempotent and NPC quick greet + AI reply clamp de
   assert.equal(state.characters.find((c) => c.id === 'nadia')?.mood, 'ممتنة');
   assert.equal(state.npcChats.nadia?.length, 4);
 });
+
+test('economy discounts, shop purchases, selling, and forging +1..+5 upgrades work cleanly', () => {
+  assert.equal(computeFactionDiscountPct(0), 0);
+  assert.equal(computeFactionDiscountPct(40), 10);
+  assert.equal(computeFactionDiscountPct(100), 25);
+  assert.equal(applyDiscount(100, 40), 90);
+
+  let state: GameState = {
+    ...createInitialGameState('طارق'),
+    phase: 'playing',
+  };
+  state = {
+    ...state,
+    player: { ...state.player, gold: 400, shards: 30 },
+  };
+  const goldBefore = state.player.gold;
+  state = purchaseShopListing(state, 'buy_healing_potion');
+  assert.ok(state.player.gold < goldBefore);
+  assert.equal(state.inventory.find((i) => i.id === 'healing_vial')?.quantity, 3);
+
+  const goldBeforeSell = state.player.gold;
+  state = sellInventoryItem(state, 'healing_vial');
+  assert.ok(state.player.gold > goldBeforeSell);
+  assert.equal(state.inventory.find((i) => i.id === 'healing_vial')?.quantity, 2);
+
+  const atkBefore = calculateDerivedStats(state.player.stats, state.inventory).attack;
+  state = upgradeEquipment(state, 'cracked_dagger');
+  const upgradedDagger = state.inventory.find((i) => i.id === 'cracked_dagger')!;
+  assert.equal(upgradedDagger.upgradeLevel, 1);
+  const atkAfter = calculateDerivedStats(state.player.stats, state.inventory).attack;
+  assert.ok(atkAfter >= atkBefore + 3);
+});
+
+test('NPC loyalty reward claims only once and grants gold, shards, and faction rep', () => {
+  let state = createInitialGameState('طارق');
+  state = adjustCharacterAffinity(state, 'rashid', 30);
+  const shardsBefore = state.player.shards;
+  const wardensBefore = state.factions.wardens;
+  state = claimLoyaltyReward(state, 'rashid');
+  assert.ok(state.claimedLoyaltyIds.includes('rashid'));
+  assert.ok(state.player.shards > shardsBefore);
+  assert.ok(state.factions.wardens > wardensBefore);
+
+  const shardsAfter = state.player.shards;
+  state = claimLoyaltyReward(state, 'rashid');
+  assert.equal(state.player.shards, shardsAfter);
+});
+
+test('hunter class awakening unlocks active+passive skills and skill upgrade boosts level', () => {
+  let state = createInitialGameState('طارق');
+  // Level 1 cannot awaken
+  const blocked = awakenHunterClass(state, 'shadow');
+  assert.equal(blocked.player.hunterClassId, 'none');
+
+  state = grantXpAndHandleLevelUp(state, 160);
+  state = {
+    ...state,
+    player: { ...state.player, gold: 300, shards: 25 },
+  };
+  state = awakenHunterClass(state, 'shadow');
+  assert.equal(state.player.hunterClassId, 'shadow');
+  assert.equal(state.skills.find((s) => s.id === 'shadow_dance')?.unlocked, true);
+  assert.equal(state.skills.find((s) => s.id === 'assassin_instinct')?.unlocked, true);
+
+  state = upgradeSkillLevel(state, 'shadow_dance');
+  assert.equal(state.skills.find((s) => s.id === 'shadow_dance')?.level, 2);
+});
+
+test('region exploration and regional boss victory keep story node intact via RETURN_EXPLORE', () => {
+  let state: GameState = { ...createInitialGameState('طارق'), phase: 'playing' };
+  const startNode = state.currentNodeId;
+  state = travelToRegion(state, 'crimson_market', () => 0.9);
+  const shardsBeforeExplore = state.player.shards;
+  state = exploreCurrentRegion(state, () => 0.8);
+  assert.ok(state.player.shards > shardsBeforeExplore);
+  assert.equal(state.combat, null);
+
+  // Challenge crimson_market regional boss
+  state = challengeRegionalBoss(state, 'crimson_market');
+  assert.ok(state.combat);
+  assert.equal(state.combat.templateId, 'market_raider');
+  assert.equal(state.combat.victoryNodeId, 'RETURN_EXPLORE');
+
+  state = { ...state, combat: { ...state.combat, hp: 1 } };
+  state = executeCombatTurn(state, { type: 'attack' }, 0.9);
+  assert.equal(state.combat, null);
+  assert.equal(state.currentNodeId, startNode);
+  assert.ok(state.defeatedBosses.includes('market_raider'));
+});
+
+test('hydrateStateFromCloudSave safely restores cloud progress and merges defaults', () => {
+  const base = createInitialGameState('طارق');
+  const hydrated = hydrateStateFromCloudSave(base, {
+    playerName: 'سيف',
+    level: 4,
+    gold: 420,
+    shards: 35,
+    hunterClassId: 'rune',
+    currentRegionId: 'crimson_market',
+    factions: { guild: 50, market: 60, academy: 45, wardens: 30 },
+    defeatedBosses: ['market_raider'],
+  });
+  assert.equal(hydrated.phase, 'playing');
+  assert.equal(hydrated.player.name, 'سيف');
+  assert.equal(hydrated.player.level, 4);
+  assert.equal(hydrated.player.shards, 35);
+  assert.equal(hydrated.player.hunterClassId, 'rune');
+  assert.equal(hydrated.currentRegionId, 'crimson_market');
+  assert.equal(hydrated.factions.market, 60);
+  assert.ok(hydrated.defeatedBosses.includes('market_raider'));
+});
+
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Gift,
   Hand,
   Loader2,
   MapPin,
@@ -22,6 +23,8 @@ interface NpcChatModalProps {
   suggestions: string[];
   loading: boolean;
   error: string | null;
+  loyaltyReady?: boolean;
+  onClaimLoyalty?: () => void;
   onQuickGreet: () => void;
   onSendMessage: (message: string) => void;
   onClose: () => void;
@@ -34,6 +37,8 @@ export function NpcChatModal({
   suggestions,
   loading,
   error,
+  loyaltyReady,
+  onClaimLoyalty,
   onQuickGreet,
   onSendMessage,
   onClose,
@@ -142,15 +147,27 @@ export function NpcChatModal({
         {/* Live Activity Ribbon */}
         <div className="px-4 sm:px-5 py-2 bg-[#0B1933]/90 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#B9CCE3] shrink-0">
           <span className="truncate">النشاط الحالي: {character.activity}</span>
-          <button
-            type="button"
-            onClick={onQuickGreet}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#112A4E] hover:bg-[#1B3F73] border border-[#5CA8F8]/40 text-[#DCEBFF] rounded-[2px] transition-colors shrink-0 disabled:opacity-50"
-          >
-            <Hand className="w-3.5 h-3.5 text-[#E5B85C]" />
-            <span>تحية سريعة</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {loyaltyReady && onClaimLoyalty ? (
+              <button
+                type="button"
+                onClick={onClaimLoyalty}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#E5B85C] hover:bg-[#F0C873] text-[#07101F] font-semibold rounded-[2px] transition-colors"
+              >
+                <Gift className="w-3.5 h-3.5" />
+                <span>مكافأة ولاء</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onQuickGreet}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#112A4E] hover:bg-[#1B3F73] border border-[#5CA8F8]/40 text-[#DCEBFF] rounded-[2px] transition-colors disabled:opacity-50"
+            >
+              <Hand className="w-3.5 h-3.5 text-[#E5B85C]" />
+              <span>تحية سريعة</span>
+            </button>
+          </div>
         </div>
 
         {/* Conversation Feed */}

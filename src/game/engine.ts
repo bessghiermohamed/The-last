@@ -11,13 +11,26 @@ import {
   STORY_NODES,
   WORLD_WEATHER_META,
 } from './storyData';
+import {
+  CLASS_SKILLS,
+  CRAFTED_ITEMS,
+  FACTION_META,
+  HUNTER_CLASSES,
+  LOYALTY_REWARDS,
+  REGION_EXPLORATION,
+  REGIONAL_ENEMIES,
+  SHOP_LISTINGS,
+  applyDiscount,
+} from './economyData';
 import type {
   AiStoryTurn,
   CharacterId,
   ChoiceEffect,
   CombatState,
   DerivedStats,
+  FactionId,
   GameState,
+  HunterClassId,
   HunterRank,
   InventoryItem,
   LogEntry,
@@ -65,8 +78,12 @@ export function calculateDerivedStats(
 
   for (const item of inventory) {
     if (!item.equipped) continue;
-    weaponBonus += item.attackBonus ?? 0;
-    armorBonus += item.defenseBonus ?? 0;
+    const upg = Math.max(0, item.upgradeLevel ?? 0);
+    weaponBonus += (item.attackBonus ?? 0) + (item.attackBonus ? upg * 3 : 0);
+    armorBonus += (item.defenseBonus ?? 0) + (item.defenseBonus ? upg * 2 : 0);
+    if (item.category === 'relic' && upg > 0) {
+      effective.int += upg;
+    }
     if (item.statBonus) {
       for (const key of Object.keys(item.statBonus) as StatKey[]) {
         effective[key] += item.statBonus[key] ?? 0;
@@ -176,6 +193,8 @@ export function createInitialGameState(playerName = 'طارق'): GameState {
     ghostHp: derived.maxHp,
     mp: derived.maxMp,
     gold: 60,
+    shards: 12,
+    hunterClassId: 'none',
     unspentPoints: 3,
     stats: baseStats,
     dayCycle: 1,
@@ -200,7 +219,10 @@ export function createInitialGameState(playerName = 'طارق'): GameState {
       objectives: q.objectives.map((o) => ({ ...o })),
       reward: { ...q.reward },
     })),
-    skills: INITIAL_SKILLS.map((s) => ({ ...s })),
+    skills: [
+      ...INITIAL_SKILLS.map((s) => ({ ...s, level: 1 })),
+      ...CLASS_SKILLS.map((s) => ({ ...s, level: s.level ?? 1 })),
+    ],
     inventory,
     characters: INITIAL_CHARACTERS.map((c) => ({ ...c })),
     regions: INITIAL_WORLD_REGIONS.map((r) => ({ ...r })),
@@ -251,6 +273,9 @@ export function createInitialGameState(playerName = 'طارق'): GameState {
         claimed: false,
       },
     ],
+    factions: { guild: 18, market: 18, academy: 15, wardens: 15 },
+    claimedLoyaltyIds: [],
+    defeatedBosses: [],
     npcChats: {},
     npcTalkedCount: 0,
     solvedPuzzles: [],
@@ -279,6 +304,7 @@ export function createInitialGameState(playerName = 'طارق'): GameState {
     runSummary: null,
     muted: false,
     ambientOn: false,
+    narrationOn: false,
   };
 }
 
@@ -381,7 +407,7 @@ export function allocateStatPoint(state: GameState, stat: StatKey): GameState {
 }
 
 export function addItemToInventory(state: GameState, itemId: string, count = 1): GameState {
-  const template = ITEM_CATALOG[itemId];
+  const template = ITEM_CATALOG[itemId] ?? CRAFTED_ITEMS[itemId];
   if (!template) return state;
   const existing = state.inventory.find((i) => i.id === itemId);
   let inventory: InventoryItem[];
@@ -860,8 +886,12 @@ export function buildRunSummary(
   };
 }
 
-export function startCombatEncounter(state: GameState, combatId: string): GameState {
-  const template = COMBAT_ENEMIES[combatId];
+export function startCombatEncounter(
+  state: GameState,
+  combatId: string,
+  returnToExplore = false
+): GameState {
+  const template = COMBAT_ENEMIES[combatId] ?? REGIONAL_ENEMIES[combatId];
   if (!template) return state;
 
   const combat: CombatState = {
@@ -879,7 +909,7 @@ export function startCombatEncounter(state: GameState, combatId: string): GameSt
     currentIntent: template.intents[0],
     guarding: false,
     inspected: false,
-    victoryNodeId: template.victoryNodeId,
+    victoryNodeId: returnToExplore ? 'RETURN_EXPLORE' : template.victoryNodeId,
     lastFeedback: `بدأت المواجهة ضد ${template.name}. اقرأ نوايا الخصم قبل كل خطوة.`,
   };
 
@@ -1031,12 +1061,15 @@ export function executeCombatTurn(
 ): GameState {
   if (!state.combat || state.phase !== 'playing') return state;
   const combat = state.combat;
-  const template = COMBAT_ENEMIES[combat.templateId];
+  const template = COMBAT_ENEMIES[combat.templateId] ?? REGIONAL_ENEMIES[combat.templateId];
   if (!template) return state;
 
   const derived = calculateDerivedStats(state.player.stats, state.inventory);
   const effectiveStats = getEffectiveStats(state.player.stats, state.inventory);
   const hasIronWill = state.skills.some((s) => s.id === 'iron_will' && s.unlocked);
+  const hasBastion = state.skills.some((s) => s.id === 'iron_will_bastion' && s.unlocked);
+  const hasAssassin = state.skills.some((s) => s.id === 'assassin_instinct' && s.unlocked);
+  const hasManaRes = state.skills.some((s) => s.id === 'mana_resonance' && s.unlocked);
 
   let enemyHp = combat.hp;
   let enemyGhostHp = combat.hp;
@@ -1055,8 +1088,9 @@ export function executeCombatTurn(
   const enemyDefNow = combat.currentIntent.type === 'guard' ? Math.round(combat.defense * 1.4) : combat.defense;
 
   if (action.type === 'attack') {
-    const isCrit = randomFactor * 100 < derived.critChance;
-    const baseDmg = Math.max(6, derived.attack - Math.round(enemyDefNow * 0.55));
+    const critThreshold = derived.critChance + (hasAssassin ? 12 : 0);
+    const isCrit = randomFactor * 100 < critThreshold;
+    const baseDmg = Math.max(6, derived.attack * (hasAssassin ? 1.1 : 1) - Math.round(enemyDefNow * 0.55));
     const bonus = inspected ? 1.25 : 1;
     damageDealt = Math.round(baseDmg * bonus * (isCrit ? 1.6 : 1));
     enemyHp = Math.max(0, enemyHp - damageDealt);
@@ -1075,13 +1109,15 @@ export function executeCombatTurn(
     feedback = 'اتخذت وضعية دفاعية تخفّف الضربة القادمة بنسبة 55% وتستعيد +12 طاقة.';
   } else if (action.type === 'skill') {
     const skill = state.skills.find((s) => s.id === action.skillId && s.unlocked);
-    if (!skill || playerMp < skill.mpCost) {
+    const actualMpCost = skill ? (hasManaRes ? Math.max(4, Math.round(skill.mpCost * 0.8)) : skill.mpCost) : 0;
+    if (!skill || playerMp < actualMpCost) {
       return state;
     }
-    playerMp -= skill.mpCost;
+    playerMp -= actualMpCost;
+    const skillLvBoost = 1 + (Math.max(1, skill.level ?? 1) - 1) * 0.22;
 
     if (skill.effectType === 'heal') {
-      const healAmount = Math.round(36 + effectiveStats.int * 2.2);
+      const healAmount = Math.round((36 + effectiveStats.int * 2.2) * skillLvBoost * (hasManaRes ? 1.25 : 1));
       playerHp = Math.min(derived.maxHp, playerHp + healAmount);
       playerGhostHp = playerHp;
       guarding = true;
@@ -1095,8 +1131,8 @@ export function executeCombatTurn(
       feedback = `عين القارئ حللت الخصم: ${template.weaknessHint} (+25% ضرر قادم).`;
     } else {
       const pierceFactor = skill.effectType === 'pierce' ? 0.25 : 0.45;
-      const baseDmg = Math.max(10, derived.attack * skill.powerMultiplier - enemyDefNow * pierceFactor);
-      const isCrit = randomFactor * 100 < derived.critChance + 15;
+      const baseDmg = Math.max(10, derived.attack * skill.powerMultiplier * skillLvBoost - enemyDefNow * pierceFactor);
+      const isCrit = randomFactor * 100 < derived.critChance + 15 + (hasAssassin ? 12 : 0);
       damageDealt = Math.round(baseDmg * (inspected ? 1.25 : 1) * (isCrit ? 1.45 : 1));
       enemyHp = Math.max(0, enemyHp - damageDealt);
       enemyFlash += 1;
@@ -1116,15 +1152,33 @@ export function executeCombatTurn(
 
   // Victory check!
   if (enemyHp <= 0) {
+    const shardReward =
+      template.rank === 'A'
+        ? 12
+        : template.rank === 'B'
+        ? 8
+        : template.rank === 'C'
+        ? 6
+        : template.rank === 'D'
+        ? 4
+        : 3;
+    const isExploreVictory =
+      combat.victoryNodeId === 'RETURN_EXPLORE' || template.victoryNodeId === 'RETURN_EXPLORE';
+    const defeatedBosses = nextState.defeatedBosses.includes(template.id)
+      ? nextState.defeatedBosses
+      : [...nextState.defeatedBosses, template.id];
+
     nextState = {
       ...nextState,
       combat: null,
+      defeatedBosses,
       player: {
         ...nextState.player,
         hp: playerHp,
         ghostHp: playerHp,
         mp: playerMp,
         gold: nextState.player.gold + template.goldReward,
+        shards: (nextState.player.shards ?? 0) + shardReward,
         unspentPoints: nextState.player.unspentPoints + template.statPointReward,
         combatsWon: nextState.player.combatsWon + 1,
       },
@@ -1132,7 +1186,7 @@ export function executeCombatTurn(
     nextState = pushLog(
       nextState,
       'combat',
-      `انتصرت على ${template.name}! (+${template.xpReward} خبرة · +${template.goldReward} ذهب)`,
+      `انتصرت على ${template.name}! (+${template.xpReward} خبرة · +${template.goldReward} ذهب · +${shardReward} شظايا)`,
       'gold'
     );
     if (template.itemDropId) {
@@ -1142,15 +1196,30 @@ export function executeCombatTurn(
       nextState = unlockSkill(nextState, template.skillUnlockId);
     }
     nextState = grantXpAndHandleLevelUp(nextState, template.xpReward);
+
+    if (isExploreVictory) {
+      const exploreMeta = REGION_EXPLORATION[nextState.currentRegionId];
+      if (exploreMeta) {
+        nextState = adjustFactionReputation(nextState, exploreMeta.factionId, 10);
+      }
+      nextState = pushToast(
+        nextState,
+        'سقوط زعيم المنطقة!',
+        `أسقطت ${template.name} وحصلت على +${shardReward} شظايا و+10 سمعة فصيل.`,
+        'gold'
+      );
+      return nextState;
+    }
+
     nextState = pushToast(
       nextState,
       'انتصار قتالي!',
-      `أسقطت ${template.name} وحصلت على +${template.statPointReward} نقاط إحصائيات.`,
+      `أسقطت ${template.name} وحصلت على +${template.statPointReward} نقاط و+${shardReward} شظايا.`,
       'gold'
     );
 
     // Move to victory story node
-    const victoryNode = STORY_NODES[template.victoryNodeId];
+    const victoryNode = STORY_NODES[combat.victoryNodeId];
     if (victoryNode) {
       nextState = {
         ...nextState,
@@ -1190,7 +1259,7 @@ export function executeCombatTurn(
         template.id === 'throne_warden' && state.inventory.some((i) => i.id === 'crown_shard')
           ? 0.85
           : 1;
-      const willReduce = hasIronWill ? 0.86 : 1;
+      const willReduce = (hasIronWill ? 0.86 : 1) * (hasBastion ? 0.85 : 1);
       const rawEnemy = intent.damage * (bossPhaseTwo ? 1.15 : 1) * shardWeaken * willReduce;
       const mitigated = Math.max(4, Math.round(rawEnemy - derived.defense * 0.55));
       const finalEnemyDmg = guarding ? Math.max(2, Math.round(mitigated * 0.45)) : mitigated;
@@ -1846,6 +1915,501 @@ export function applyNpcChatReply(
   );
 }
 
+// === Living Economy, Factions, Loyalty, Exploration & Class Awakening ===
+
+export interface CloudSaveSnapshot {
+  playerName?: string;
+  level?: number;
+  xp?: number;
+  rank?: HunterRank;
+  jobClass?: string;
+  hunterClassId?: HunterClassId;
+  gold?: number;
+  shards?: number;
+  currentNodeId?: string;
+  currentRegionId?: string;
+  worldHour?: number;
+  worldDay?: number;
+  worldWeather?: WorldWeather;
+  hp?: number;
+  mp?: number;
+  unspentPoints?: number;
+  stats?: Partial<Stats>;
+  factions?: Partial<Record<FactionId, number>>;
+  inventory?: Array<{
+    id: string;
+    quantity: number;
+    equipped?: boolean;
+    upgradeLevel?: number;
+  }>;
+  unlockedSkills?: string[];
+  solvedPuzzles?: string[];
+  flags?: string[];
+  claimedLoyaltyIds?: string[];
+  defeatedBosses?: string[];
+  affinities?: Record<string, number>;
+  questStatuses?: Record<string, string>;
+}
+
+export function adjustFactionReputation(
+  state: GameState,
+  factionId: FactionId,
+  delta: number
+): GameState {
+  if (delta === 0) return state;
+  const current = state.factions[factionId] ?? 15;
+  const nextVal = Math.max(0, Math.min(100, current + delta));
+  const factions = { ...state.factions, [factionId]: nextVal };
+  return pushLog(
+    { ...state, factions },
+    'system',
+    `${delta > 0 ? 'ارتفعت' : 'تراجعت'} سمعة ${FACTION_META[factionId].shortLabel} (${delta > 0 ? `+${delta}` : delta} · ${nextVal}%).`,
+    delta > 0 ? 'success' : 'danger'
+  );
+}
+
+export function getItemSellPrice(item: InventoryItem): number {
+  const rankBase: Record<HunterRank, number> = {
+    E: 14,
+    D: 24,
+    C: 52,
+    B: 95,
+    A: 150,
+    S: 230,
+  };
+  const upg = Math.max(0, item.upgradeLevel ?? 0);
+  return rankBase[item.rank] + upg * 22;
+}
+
+export function getUpgradeCost(
+  item: InventoryItem,
+  wardensRep: number,
+  academyRep: number
+): { gold: number; shards: number } {
+  const upg = Math.max(0, item.upgradeLevel ?? 0);
+  const baseGold = 40 + upg * 32;
+  const baseShards = 2 + upg * 2;
+  return {
+    gold: applyDiscount(baseGold, wardensRep),
+    shards: applyDiscount(baseShards, academyRep),
+  };
+}
+
+export function purchaseShopListing(state: GameState, listingId: string): GameState {
+  const listing = SHOP_LISTINGS.find((l) => l.id === listingId);
+  if (!listing) return state;
+
+  const rep = state.factions[listing.factionId] ?? 0;
+  if (listing.minReputation && rep < listing.minReputation) {
+    return pushToast(
+      state,
+      'سمعة غير كافية',
+      `يتطلب «${listing.name}» سمعة ${listing.minReputation}% لدى ${FACTION_META[listing.factionId].shortLabel}.`,
+      'danger'
+    );
+  }
+
+  const finalGold = applyDiscount(listing.goldCost, rep);
+  const finalShards = listing.shardCost > 0 ? applyDiscount(listing.shardCost, state.factions.academy ?? 0) : 0;
+
+  if (state.player.gold < finalGold || (state.player.shards ?? 0) < finalShards) {
+    return pushToast(
+      state,
+      'موارد غير كافية',
+      `تحتاج إلى ${finalGold} ذهب${finalShards > 0 ? ` و${finalShards} شظايا` : ''}.`,
+      'danger'
+    );
+  }
+
+  let nextState: GameState = {
+    ...state,
+    player: {
+      ...state.player,
+      gold: state.player.gold - finalGold,
+      shards: (state.player.shards ?? 0) - finalShards,
+    },
+  };
+
+  nextState = addItemToInventory(nextState, listing.itemId, listing.quantity ?? 1);
+  nextState = adjustFactionReputation(nextState, listing.factionId, listing.shardCost > 0 ? 4 : 2);
+  nextState = pushToast(
+    nextState,
+    listing.station === 'rashid_forge'
+      ? 'اكتملت الحدادة!'
+      : listing.station === 'nadia_alchemy'
+      ? 'تم تحضير الجرعة!'
+      : 'تمت الصفقة بنجاح',
+    `${listing.name} (-${finalGold} G${finalShards > 0 ? ` · -${finalShards} شظايا` : ''})`,
+    'success'
+  );
+  return nextState;
+}
+
+export function sellInventoryItem(state: GameState, itemId: string): GameState {
+  const target = state.inventory.find((i) => i.id === itemId);
+  if (!target || target.equipped || target.quantity <= 0) return state;
+
+  const unitPrice = getItemSellPrice(target);
+  const inventory = state.inventory
+    .map((item) => (item.id === itemId ? { ...item, quantity: item.quantity - 1 } : item))
+    .filter((item) => item.quantity > 0);
+
+  let nextState: GameState = {
+    ...state,
+    inventory,
+    player: {
+      ...state.player,
+      gold: state.player.gold + unitPrice,
+    },
+  };
+  nextState = adjustFactionReputation(nextState, 'market', 1);
+  nextState = pushLog(nextState, 'system', `بعت «${target.name}» مقابل +${unitPrice} ذهب.`, 'gold');
+  nextState = pushToast(nextState, 'بيع في السوق', `${target.name} (+${unitPrice} G)`, 'gold');
+  return nextState;
+}
+
+export function upgradeEquipment(state: GameState, itemId: string): GameState {
+  const target = state.inventory.find((i) => i.id === itemId);
+  if (
+    !target ||
+    (target.category !== 'weapon' && target.category !== 'armor' && target.category !== 'relic')
+  ) {
+    return state;
+  }
+  const currentUpg = target.upgradeLevel ?? 0;
+  if (currentUpg >= 5) return state;
+
+  const cost = getUpgradeCost(target, state.factions.wardens ?? 0, state.factions.academy ?? 0);
+  if (state.player.gold < cost.gold || (state.player.shards ?? 0) < cost.shards) {
+    return pushToast(
+      state,
+      'موارد غير كافية للتطوير',
+      `تحتاج ${cost.gold} ذهب و${cost.shards} شظايا لصقل ${target.name}.`,
+      'danger'
+    );
+  }
+
+  const nextUpg = currentUpg + 1;
+  const inventory = state.inventory.map((i) =>
+    i.id === itemId ? { ...i, upgradeLevel: nextUpg } : i
+  );
+  let nextState: GameState = {
+    ...state,
+    inventory,
+    player: {
+      ...state.player,
+      gold: state.player.gold - cost.gold,
+      shards: (state.player.shards ?? 0) - cost.shards,
+    },
+  };
+  nextState = adjustFactionReputation(nextState, 'wardens', 3);
+  nextState = pushLog(nextState, 'system', `تم تطوير «${target.name}» إلى +${nextUpg} على سندان راشد.`, 'gold');
+  nextState = pushToast(nextState, `نجحت الحدادة · +${nextUpg}`, `${target.name} أصبح أقوى!`, 'gold');
+  return nextState;
+}
+
+export function claimLoyaltyReward(state: GameState, characterId: CharacterId): GameState {
+  if (state.claimedLoyaltyIds.includes(characterId)) return state;
+  const def = LOYALTY_REWARDS.find((r) => r.characterId === characterId);
+  const npc = state.characters.find((c) => c.id === characterId);
+  if (!def || !npc || npc.affinity < def.threshold) return state;
+
+  let nextState: GameState = {
+    ...state,
+    claimedLoyaltyIds: [...state.claimedLoyaltyIds, characterId],
+    player: {
+      ...state.player,
+      gold: state.player.gold + def.gold,
+      shards: (state.player.shards ?? 0) + def.shards,
+      stats: def.statBonus
+        ? {
+            str: state.player.stats.str + (def.statBonus.str ?? 0),
+            agi: state.player.stats.agi + (def.statBonus.agi ?? 0),
+            vit: state.player.stats.vit + (def.statBonus.vit ?? 0),
+            int: state.player.stats.int + (def.statBonus.int ?? 0),
+            per: state.player.stats.per + (def.statBonus.per ?? 0),
+            wil: state.player.stats.wil + (def.statBonus.wil ?? 0),
+          }
+        : state.player.stats,
+    },
+  };
+  if (def.itemId) {
+    nextState = addItemToInventory(nextState, def.itemId, 1);
+  }
+  nextState = adjustFactionReputation(nextState, def.factionId, def.factionBonus);
+  nextState = grantXpAndHandleLevelUp(nextState, def.xp);
+  nextState = pushLog(nextState, 'story', `مكافأة ولاء ${npc.name}: ${def.title}.`, 'gold');
+  nextState = pushToast(nextState, `مكافأة ولاء · ${npc.name}`, def.title, 'gold');
+  return nextState;
+}
+
+export function awakenHunterClass(
+  state: GameState,
+  classId: Exclude<HunterClassId, 'none'>
+): GameState {
+  if (state.player.hunterClassId !== 'none') return state;
+  const def = HUNTER_CLASSES.find((c) => c.id === classId);
+  if (!def) return state;
+  if (state.player.level < def.requiredLevel) {
+    return pushToast(
+      state,
+      'المستوى غير كافٍ',
+      `تُفتح الصحوة عند المستوى ${def.requiredLevel}.`,
+      'danger'
+    );
+  }
+  if ((state.player.shards ?? 0) < def.shardCost) {
+    return pushToast(
+      state,
+      'شظايا غير كافية',
+      `يتطلب المسار ${def.shardCost} شظايا صدع.`,
+      'danger'
+    );
+  }
+
+  const nextStats: Stats = {
+    str: state.player.stats.str + (def.statBonus.str ?? 0),
+    agi: state.player.stats.agi + (def.statBonus.agi ?? 0),
+    vit: state.player.stats.vit + (def.statBonus.vit ?? 0),
+    int: state.player.stats.int + (def.statBonus.int ?? 0),
+    per: state.player.stats.per + (def.statBonus.per ?? 0),
+    wil: state.player.stats.wil + (def.statBonus.wil ?? 0),
+  };
+  const nextDerived = calculateDerivedStats(nextStats, state.inventory);
+
+  let nextState: GameState = {
+    ...state,
+    player: {
+      ...state.player,
+      hunterClassId: def.id,
+      jobClass: def.name,
+      shards: (state.player.shards ?? 0) - def.shardCost,
+      stats: nextStats,
+      hp: nextDerived.maxHp,
+      ghostHp: nextDerived.maxHp,
+      mp: nextDerived.maxMp,
+    },
+  };
+  nextState = unlockSkill(nextState, def.activeSkillId);
+  nextState = unlockSkill(nextState, def.passiveSkillId);
+  nextState = pushLog(nextState, 'system', `تم تفعيل صحوة الفئة: ${def.name}!`, 'gold');
+  nextState = pushToast(nextState, 'صحوة الصياد!', `تخصّصت رسمياً في «${def.name}».`, 'gold');
+  return nextState;
+}
+
+export function upgradeSkillLevel(state: GameState, skillId: string): GameState {
+  const skill = state.skills.find((s) => s.id === skillId);
+  if (!skill || !skill.unlocked) return state;
+  const currentLv = skill.level ?? 1;
+  if (currentLv >= 5) return state;
+
+  const baseShards = 2 + currentLv * 2;
+  const baseGold = 35 + currentLv * 25;
+  const shardCost = applyDiscount(baseShards, state.factions.academy ?? 0);
+  const goldCost = applyDiscount(baseGold, state.factions.guild ?? 0);
+
+  if (state.player.gold < goldCost || (state.player.shards ?? 0) < shardCost) {
+    return pushToast(
+      state,
+      'موارد غير كافية',
+      `يتطلب تطوير «${skill.name}» ${goldCost} ذهب و${shardCost} شظايا.`,
+      'danger'
+    );
+  }
+
+  const nextLv = currentLv + 1;
+  let nextState: GameState = {
+    ...state,
+    skills: state.skills.map((s) => (s.id === skillId ? { ...s, level: nextLv } : s)),
+    player: {
+      ...state.player,
+      gold: state.player.gold - goldCost,
+      shards: (state.player.shards ?? 0) - shardCost,
+    },
+  };
+  nextState = pushLog(nextState, 'system', `ارتقت مهارة «${skill.name}» إلى المستوى ${nextLv}!`, 'gold');
+  nextState = pushToast(nextState, `تطوير مهارة · Lv.${nextLv}`, skill.name, 'gold');
+  return nextState;
+}
+
+export function exploreCurrentRegion(
+  state: GameState,
+  rng: () => number = Math.random
+): GameState {
+  if (state.combat) return state;
+  const region = state.regions.find((r) => r.id === state.currentRegionId);
+  const exploreDef = REGION_EXPLORATION[state.currentRegionId];
+  if (!region || !exploreDef) return state;
+
+  const roll = rng();
+  const wardenBonus = Math.floor((state.factions.wardens ?? 0) / 35);
+  const academyBonusXp = Math.floor((state.factions.academy ?? 0) / 5);
+
+  let nextState = advanceWorldPulse(state, 1, rng);
+
+  if (roll < 0.25) {
+    const enemyId = exploreDef.encounterEnemyIds[0];
+    if (enemyId && (COMBAT_ENEMIES[enemyId] || REGIONAL_ENEMIES[enemyId])) {
+      nextState = pushToast(
+        nextState,
+        'كمين أثناء الاستكشاف!',
+        `اعترضك ${exploreDef.bossName} في ${region.name}.`,
+        'danger'
+      );
+      return startCombatEncounter(nextState, enemyId, true);
+    }
+  }
+
+  const goldFound = Math.round(18 + rng() * 32 + (region.rank === 'A' ? 25 : region.rank === 'B' ? 18 : 10));
+  const shardsFound = 1 + wardenBonus + (rng() < 0.5 ? 1 : 0);
+  const xpFound = 22 + academyBonusXp + Math.round(rng() * 18);
+  const line =
+    exploreDef.discoveryLines[
+      Math.floor(rng() * exploreDef.discoveryLines.length) % exploreDef.discoveryLines.length
+    ] ?? `استكشفت ${region.name} وعثرت على شظايا صدع.`;
+
+  nextState = {
+    ...nextState,
+    player: {
+      ...nextState.player,
+      gold: nextState.player.gold + goldFound,
+      shards: (nextState.player.shards ?? 0) + shardsFound,
+    },
+  };
+  nextState = adjustFactionReputation(nextState, exploreDef.factionId, 2);
+  nextState = grantXpAndHandleLevelUp(nextState, xpFound);
+  nextState = pushLog(
+    nextState,
+    'story',
+    `استكشاف ${region.name}: ${line} (+${goldFound} ذهب · +${shardsFound} شظايا · +${xpFound} خبرة)`,
+    'success'
+  );
+  nextState = pushToast(
+    nextState,
+    `استكشاف ${region.name}`,
+    `+${shardsFound} شظايا · +${goldFound} G · +${xpFound} XP`,
+    'success'
+  );
+  return nextState;
+}
+
+export function challengeRegionalBoss(state: GameState, regionId?: string): GameState {
+  if (state.combat) return state;
+  const targetId = regionId ?? state.currentRegionId;
+  const exploreDef = REGION_EXPLORATION[targetId];
+  if (!exploreDef) return state;
+  const enemyId = exploreDef.bossId;
+  if (!COMBAT_ENEMIES[enemyId] && !REGIONAL_ENEMIES[enemyId]) return state;
+  return startCombatEncounter(state, enemyId, true);
+}
+
+export function hydrateStateFromCloudSave(
+  base: GameState,
+  save: CloudSaveSnapshot
+): GameState {
+  const safeNode =
+    save.currentNodeId && STORY_NODES[save.currentNodeId]
+      ? save.currentNodeId
+      : base.currentNodeId;
+  const safeRegion =
+    save.currentRegionId && base.regions.some((r) => r.id === save.currentRegionId)
+      ? save.currentRegionId
+      : base.currentRegionId;
+
+  const stats: Stats = {
+    str: typeof save.stats?.str === 'number' ? save.stats.str : base.player.stats.str,
+    agi: typeof save.stats?.agi === 'number' ? save.stats.agi : base.player.stats.agi,
+    vit: typeof save.stats?.vit === 'number' ? save.stats.vit : base.player.stats.vit,
+    int: typeof save.stats?.int === 'number' ? save.stats.int : base.player.stats.int,
+    per: typeof save.stats?.per === 'number' ? save.stats.per : base.player.stats.per,
+    wil: typeof save.stats?.wil === 'number' ? save.stats.wil : base.player.stats.wil,
+  };
+
+  const inventory: InventoryItem[] = Array.isArray(save.inventory) && save.inventory.length > 0
+    ? save.inventory
+        .map((entry) => {
+          const def = ITEM_CATALOG[entry.id] ?? CRAFTED_ITEMS[entry.id];
+          if (!def) return null;
+          return {
+            ...def,
+            quantity: Math.max(1, entry.quantity || 1),
+            equipped: Boolean(entry.equipped),
+            upgradeLevel: Math.max(0, Math.min(5, entry.upgradeLevel ?? 0)),
+          } as InventoryItem;
+        })
+        .filter((x): x is InventoryItem => Boolean(x))
+    : base.inventory;
+
+  const derived = calculateDerivedStats(stats, inventory);
+  const level = typeof save.level === 'number' ? Math.max(1, save.level) : base.player.level;
+
+  const unlockedSet = new Set(Array.isArray(save.unlockedSkills) ? save.unlockedSkills : []);
+  const skills = base.skills.map((s) =>
+    unlockedSet.size > 0 ? { ...s, unlocked: unlockedSet.has(s.id) || s.unlocked } : s
+  );
+
+  const characters = base.characters.map((c) => {
+    const aff = save.affinities?.[c.id];
+    if (typeof aff !== 'number') return c;
+    return { ...c, affinity: Math.max(0, Math.min(100, aff)), met: c.met || aff > 40 };
+  });
+
+  const quests = base.quests.map((q) => {
+    const st = save.questStatuses?.[q.id];
+    if (st === 'active' || st === 'completed' || st === 'claimed' || st === 'locked' || st === 'failed') {
+      return { ...q, status: st };
+    }
+    return q;
+  });
+
+  const hydrated: GameState = {
+    ...base,
+    phase: 'playing',
+    currentNodeId: safeNode,
+    currentRegionId: safeRegion,
+    worldHour: typeof save.worldHour === 'number' ? save.worldHour : base.worldHour,
+    worldDay: typeof save.worldDay === 'number' ? save.worldDay : base.worldDay,
+    worldWeather: save.worldWeather ?? base.worldWeather,
+    factions: {
+      guild: typeof save.factions?.guild === 'number' ? save.factions.guild : base.factions.guild,
+      market: typeof save.factions?.market === 'number' ? save.factions.market : base.factions.market,
+      academy: typeof save.factions?.academy === 'number' ? save.factions.academy : base.factions.academy,
+      wardens: typeof save.factions?.wardens === 'number' ? save.factions.wardens : base.factions.wardens,
+    },
+    claimedLoyaltyIds: Array.isArray(save.claimedLoyaltyIds) ? save.claimedLoyaltyIds : base.claimedLoyaltyIds,
+    defeatedBosses: Array.isArray(save.defeatedBosses) ? save.defeatedBosses : base.defeatedBosses,
+    solvedPuzzles: Array.isArray(save.solvedPuzzles)
+      ? (save.solvedPuzzles.filter((p): p is PuzzleId => p === 'temple_seal' || p === 'system_cipher'))
+      : base.solvedPuzzles,
+    characters,
+    quests,
+    skills,
+    inventory,
+    combat: null,
+    toasts: [],
+    player: {
+      ...base.player,
+      name: save.playerName?.trim() || base.player.name,
+      level,
+      xp: typeof save.xp === 'number' ? save.xp : base.player.xp,
+      xpToNext: getXpRequiredForLevel(level),
+      rank: save.rank ?? computeRankForLevel(level),
+      jobClass: save.jobClass || base.player.jobClass,
+      hunterClassId: save.hunterClassId ?? base.player.hunterClassId,
+      gold: typeof save.gold === 'number' ? save.gold : base.player.gold,
+      shards: typeof save.shards === 'number' ? save.shards : base.player.shards,
+      unspentPoints: typeof save.unspentPoints === 'number' ? save.unspentPoints : base.player.unspentPoints,
+      stats,
+      hp: Math.min(derived.maxHp, Math.max(1, typeof save.hp === 'number' ? save.hp : derived.maxHp)),
+      ghostHp: Math.min(derived.maxHp, Math.max(1, typeof save.hp === 'number' ? save.hp : derived.maxHp)),
+      mp: Math.min(derived.maxMp, Math.max(0, typeof save.mp === 'number' ? save.mp : derived.maxMp)),
+      flags: Array.isArray(save.flags) ? save.flags : base.player.flags,
+    },
+  };
+
+  return syncUnlockedRegionsByLevel(hydrated);
+}
+
 export function serializeGameState(state: GameState): string {
   return JSON.stringify(state);
 }
@@ -1896,8 +2460,29 @@ export function parseGameState(raw: string | null): GameState | null {
       };
     });
 
+    // Merge newly added class skills cleanly
+    const allSkillDefs = [
+      ...INITIAL_SKILLS,
+      ...CLASS_SKILLS,
+    ];
+    const mergedSkills = allSkillDefs.map((def) => {
+      const prev = parsed.skills!.find((s) => s.id === def.id);
+      if (!prev) return { ...def, level: def.level ?? 1 };
+      return {
+        ...def,
+        unlocked: Boolean(prev.unlocked || def.unlocked),
+        level: typeof prev.level === 'number' ? Math.max(1, Math.min(5, prev.level)) : 1,
+      };
+    });
+
     return {
       ...(parsed as GameState),
+      player: {
+        ...parsed.player,
+        shards: typeof parsed.player.shards === 'number' ? parsed.player.shards : 12,
+        hunterClassId: parsed.player.hunterClassId ?? 'none',
+      },
+      skills: mergedSkills,
       characters: mergedCharacters,
       regions: mergedRegions,
       currentRegionId:
@@ -1910,6 +2495,17 @@ export function parseGameState(raw: string | null): GameState | null {
       worldDay: typeof parsed.worldDay === 'number' ? parsed.worldDay : 1,
       worldWeather: parsed.worldWeather ?? 'blue_rain',
       worldEvents: Array.isArray(parsed.worldEvents) ? parsed.worldEvents : [],
+      factions:
+        parsed.factions && typeof parsed.factions === 'object'
+          ? {
+              guild: typeof parsed.factions.guild === 'number' ? parsed.factions.guild : 18,
+              market: typeof parsed.factions.market === 'number' ? parsed.factions.market : 18,
+              academy: typeof parsed.factions.academy === 'number' ? parsed.factions.academy : 15,
+              wardens: typeof parsed.factions.wardens === 'number' ? parsed.factions.wardens : 15,
+            }
+          : { guild: 18, market: 18, academy: 15, wardens: 15 },
+      claimedLoyaltyIds: Array.isArray(parsed.claimedLoyaltyIds) ? parsed.claimedLoyaltyIds : [],
+      defeatedBosses: Array.isArray(parsed.defeatedBosses) ? parsed.defeatedBosses : [],
       npcChats: parsed.npcChats && typeof parsed.npcChats === 'object' ? parsed.npcChats : {},
       npcTalkedCount: typeof parsed.npcTalkedCount === 'number' ? parsed.npcTalkedCount : 0,
       solvedPuzzles: Array.isArray(parsed.solvedPuzzles) ? parsed.solvedPuzzles : [],
@@ -1917,6 +2513,7 @@ export function parseGameState(raw: string | null): GameState | null {
       activeAiTurn: parsed.activeAiTurn ?? null,
       aiHistory: Array.isArray(parsed.aiHistory) ? parsed.aiHistory : [],
       ambientOn: Boolean(parsed.ambientOn),
+      narrationOn: Boolean(parsed.narrationOn),
       toasts: [],
     };
   } catch {
