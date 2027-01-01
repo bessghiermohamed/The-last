@@ -44,6 +44,62 @@ const VALID_CHARACTERS = new Set([
   'mira',
 ]);
 
+const VALID_FACTIONS = new Set(['guild', 'market', 'academy', 'wardens']);
+const VALID_REGIONS = new Set([
+  'metro_rift',
+  'guild_district',
+  'shadow_market',
+  'crimson_temple',
+  'sunken_harbor',
+  'frost_outpost',
+  'star_academy',
+  'gray_throne',
+]);
+
+function parseSpawnQuest(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const q = raw as Record<string, unknown>;
+  const title = typeof q.title === 'string' ? q.title.trim().slice(0, 60) : '';
+  const summary = typeof q.summary === 'string' ? q.summary.trim().slice(0, 180) : '';
+  const objectiveLabel =
+    typeof q.objectiveLabel === 'string'
+      ? q.objectiveLabel.trim().slice(0, 140)
+      : typeof q.objective === 'string'
+      ? q.objective.trim().slice(0, 140)
+      : '';
+  if (title.length < 3 || summary.length < 5 || objectiveLabel.length < 3) return undefined;
+  const validRanks = new Set(['E', 'D', 'C', 'B', 'A', 'S']);
+  const rank = typeof q.rank === 'string' && validRanks.has(q.rank) ? q.rank : 'D';
+  const factionId = typeof q.factionId === 'string' && VALID_FACTIONS.has(q.factionId) ? q.factionId : 'guild';
+  return {
+    title,
+    summary,
+    rank,
+    objectiveLabel,
+    target: clampInt(q.target, 1, 3, 2),
+    xp: clampInt(q.xp, 25, 220, 85),
+    gold: clampInt(q.gold, 20, 260, 80),
+    shards: clampInt(q.shards, 0, 8, 2),
+    factionId,
+  };
+}
+
+const SPAWN_QUEST_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: 'Short Arabic hunting/story quest title (3-6 words)' },
+    summary: { type: 'string', description: 'Brief 1-2 sentence Arabic mission summary' },
+    rank: { type: 'string', enum: ['E', 'D', 'C', 'B', 'A'] },
+    objectiveLabel: { type: 'string', description: 'Concrete Arabic player objective' },
+    target: { type: 'integer', description: 'Steps required between 1 and 3' },
+    xp: { type: 'integer', description: 'XP reward between 40 and 200' },
+    gold: { type: 'integer', description: 'Gold reward between 35 and 220' },
+    shards: { type: 'integer', description: 'Shard reward between 1 and 6' },
+    factionId: { type: 'string', enum: ['guild', 'market', 'academy', 'wardens'] },
+  },
+  required: ['title', 'summary', 'objectiveLabel'],
+};
+
 const NPC_CHAT_SCHEMA = {
   type: 'object',
   properties: {
@@ -58,7 +114,18 @@ const NPC_CHAT_SCHEMA = {
     affinityDelta: { type: 'integer', description: 'Trust change between -10 and 15' },
     xpDelta: { type: 'integer', description: 'Small insight XP reward between 5 and 35' },
     goldDelta: { type: 'integer', description: 'Optional small gift/tip gold between 0 and 40' },
+    shardsDelta: { type: 'integer', description: 'Optional rare shard gift between 0 and 2' },
+    factionId: {
+      type: 'string',
+      enum: ['guild', 'market', 'academy', 'wardens', 'none'],
+      description: 'Optional faction whose reputation changed',
+    },
+    factionDelta: { type: 'integer', description: 'Faction reputation change between -5 and 10' },
     hint: { type: 'string', description: 'Optional brief world rumor or practical tip in Arabic' },
+    spawnQuest: {
+      ...SPAWN_QUEST_SCHEMA,
+      description: 'Optional real active hunting/investigation quest when the conversation naturally leads to a mission',
+    },
     suggestions: {
       type: 'array',
       items: { type: 'string' },
@@ -100,8 +167,15 @@ const AI_TURN_SCHEMA = {
     systemNote: { type: 'string', description: 'Optional short floating System notification in Arabic' },
     xpDelta: { type: 'integer', description: 'XP reward between 10 and 120' },
     goldDelta: { type: 'integer', description: 'Gold change between -40 and 140' },
+    shardsDelta: { type: 'integer', description: 'Optional shard change between 0 and 4' },
     hpDelta: { type: 'integer', description: 'HP change between -28 and 35' },
     mpDelta: { type: 'integer', description: 'MP change between -20 and 30' },
+    factionId: {
+      type: 'string',
+      enum: ['guild', 'market', 'academy', 'wardens', 'none'],
+      description: 'Optional faction whose reputation changed',
+    },
+    factionDelta: { type: 'integer', description: 'Faction reputation change between -8 and 15' },
     statBonusKey: {
       type: 'string',
       enum: ['str', 'agi', 'vit', 'int', 'per', 'wil', 'none'],
@@ -127,6 +201,10 @@ const AI_TURN_SCHEMA = {
       description: 'Optional character whose trust changed',
     },
     affinityDelta: { type: 'integer', description: 'Trust change between -15 and 20' },
+    spawnQuest: {
+      ...SPAWN_QUEST_SCHEMA,
+      description: 'Optional real active quest spawned when the player discovers a lead, rumor, or contract',
+    },
     choices: {
       type: 'array',
       items: { type: 'string' },
@@ -198,7 +276,7 @@ async function startServer() {
         `- ملخص السياق: ${contextSummary}`,
         `- الفعل الحر الذي اختاره اللاعب: «${playerAction}»`,
         ``,
-        `اكتب نتيجة درامية ممتعة ومقنعة باللغة العربية الفصحى العصرية (فقرتان أو ثلاث قصيرة)، وقدّم إشعاراً قصيراً من النظام، وغيّر نقاط الخبرة/الصحة/الطاقة/المودة بشكل متوازن، ثم اقترح 3 خيارات متابعة قصيرة.`,
+        `اكتب نتيجة درامية ممتعة ومقنعة باللغة العربية الفصحى العصرية (فقرتان أو ثلاث قصيرة)، وقدّم إشعاراً قصيراً من النظام، وغيّر نقاط الخبرة/الصحة/الطاقة/الشظايا/المودة/سمعة الفصائل بشكل متوازن. إذا كشف فعل اللاعب عن خطر أو سر أو صفقة حقيقية، أضف مهمة جديدة في spawnQuest بمكافآت واقعية. ثم اقترح 3 خيارات متابعة قصيرة.`,
       ].join('\n');
 
       const interaction = await ai.interactions.create({
@@ -239,6 +317,9 @@ async function startServer() {
         return;
       }
 
+      const rawFactionId = typeof parsed.factionId === 'string' ? parsed.factionId : 'none';
+      const spawnQuest = parseSpawnQuest(parsed.spawnQuest);
+
       res.json({
         speaker: typeof parsed.speaker === 'string' ? parsed.speaker.slice(0, 40) : 'إشعار النظام',
         characterId: VALID_CHARACTERS.has(rawCharacterId) ? rawCharacterId : undefined,
@@ -247,11 +328,15 @@ async function startServer() {
         systemNote: typeof parsed.systemNote === 'string' ? parsed.systemNote.slice(0, 180) : undefined,
         xpDelta: clampInt(parsed.xpDelta, 0, 120, 35),
         goldDelta: clampInt(parsed.goldDelta, -40, 140, 0),
+        shardsDelta: clampInt(parsed.shardsDelta, 0, 4, 0),
         hpDelta: clampInt(parsed.hpDelta, -28, 35, 0),
         mpDelta: clampInt(parsed.mpDelta, -20, 30, 0),
+        factionId: VALID_FACTIONS.has(rawFactionId) ? rawFactionId : undefined,
+        factionDelta: VALID_FACTIONS.has(rawFactionId) ? clampInt(parsed.factionDelta, -8, 15, 0) : 0,
         statBonusKey: VALID_STATS.has(rawStat) ? rawStat : undefined,
         affinityTargetId: VALID_CHARACTERS.has(rawAffinityId) ? rawAffinityId : undefined,
         affinityDelta: clampInt(parsed.affinityDelta, -15, 20, 0),
+        spawnQuest,
         choices:
           choices.length > 0
             ? choices
@@ -339,7 +424,7 @@ async function startServer() {
         `- علاقتك مع الصياد «${playerName}» (الرتبة ${playerRank}): ${affinity}%`,
         history ? `\nسجل الحديث القريب:\n${history}` : '',
         `\nرسالة اللاعب الآن: «${message}»`,
-        `\nأجب بصوت الشخصية وطبيعتها الخاصة باللغة العربية الفصحى الحيّة (2 إلى 4 جمل ممتعة ومرتبطة بالمكان والطقس والأخبار)، مع تحديث مزاجك وتغير طفيف متوازن في المودة، و3 اقتراحات قصيرة لمتابعة الحوار.`,
+        `\nأجب بصوت الشخصية وطبيعتها الخاصة باللغة العربية الفصحى الحيّة (2 إلى 4 جمل ممتعة ومرتبطة بالمكان والطقس والأخبار)، مع تحديث مزاجك وتغير طفيف متوازن في المودة أو الشظايا أو سمعة الفصيل. إذا طلب اللاعب مهمة أو قادت المحادثة بشكل طبيعي لعقد صيد أو طلب مساعدة، ضمّن spawnQuest. ثم أضف 3 اقتراحات قصيرة لمتابعة الحوار.`,
       ].join('\n');
 
       const interaction = await ai.interactions.create({
@@ -377,13 +462,20 @@ async function startServer() {
             .slice(0, 3)
         : [];
 
+      const rawFactionId = typeof parsed.factionId === 'string' ? parsed.factionId : 'none';
+      const spawnQuest = parseSpawnQuest(parsed.spawnQuest);
+
       res.json({
         reply,
         mood: typeof parsed.mood === 'string' ? parsed.mood.slice(0, 24) : 'متيقظ',
         affinityDelta: clampInt(parsed.affinityDelta, -10, 15, 2),
         xpDelta: clampInt(parsed.xpDelta, 0, 35, 10),
         goldDelta: clampInt(parsed.goldDelta, 0, 40, 0),
+        shardsDelta: clampInt(parsed.shardsDelta, 0, 2, 0),
+        factionId: VALID_FACTIONS.has(rawFactionId) ? rawFactionId : undefined,
+        factionDelta: VALID_FACTIONS.has(rawFactionId) ? clampInt(parsed.factionDelta, -5, 10, 0) : 0,
         hint: typeof parsed.hint === 'string' ? parsed.hint.slice(0, 160) : undefined,
+        spawnQuest,
         suggestions:
           suggestions.length > 0
             ? suggestions

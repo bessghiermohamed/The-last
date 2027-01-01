@@ -18,7 +18,10 @@ export type SoundEffect =
   | 'aiPulse'
   | 'forge'
   | 'coin'
-  | 'awaken';
+  | 'awaken'
+  | 'arise'
+  | 'break'
+  | 'combo';
 
 let audioCtx: AudioContext | null = null;
 let ambientGain: GainNode | null = null;
@@ -204,6 +207,22 @@ export function playSfx(effect: SoundEffect, muted: boolean): void {
         playTone(ctx, 659.25, 0.26, 'sine', 0.065, 0.2);
         playTone(ctx, 880, 0.45, 'triangle', 0.075, 0.32);
         playTone(ctx, 1174.66, 0.52, 'sine', 0.07, 0.44);
+        break;
+      case 'arise':
+        playTone(ctx, 98, 0.72, 'sawtooth', 0.055, 0, 146.83);
+        playTone(ctx, 196, 0.65, 'triangle', 0.065, 0.08, 293.66);
+        playTone(ctx, 392, 0.42, 'sine', 0.06, 0.2, 587.33);
+        playTone(ctx, 783.99, 0.5, 'sine', 0.055, 0.34);
+        break;
+      case 'break':
+        playTone(ctx, 680, 0.14, 'square', 0.06, 0, 110);
+        playTone(ctx, 1120, 0.18, 'triangle', 0.055, 0.05, 340);
+        playTone(ctx, 220, 0.28, 'sawtooth', 0.05, 0.08, 70);
+        break;
+      case 'combo':
+        playTone(ctx, 261.63, 0.12, 'triangle', 0.065, 0, 392);
+        playTone(ctx, 523.25, 0.18, 'sawtooth', 0.05, 0.07, 783.99);
+        playTone(ctx, 1046.5, 0.36, 'sine', 0.075, 0.14);
         break;
       case 'cutscene':
         playTone(ctx, 110, 0.65, 'triangle', 0.06, 0, 73.42);

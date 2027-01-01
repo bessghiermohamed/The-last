@@ -11,6 +11,9 @@ import {
   calculateDerivedStats,
   calculateStatCheckChance,
   challengeRegionalBoss,
+  checkFrostConstellationSequence,
+  checkHarborCompassSolution,
+  checkMarketWeightsSolution,
   checkSystemCipherSequence,
   checkTempleSealSolution,
   chooseStoryOption,
@@ -21,9 +24,13 @@ import {
   computeRankForLevel,
   createInitialGameState,
   equipItem,
+  equipTitle,
   executeCombatTurn,
   exploreCurrentRegion,
+  extractShadowFromBoss,
   filterQuestsByCategory,
+  generateBountyContract,
+  getGameDerivedStats,
   getTimeOfDay,
   grantXpAndHandleLevelUp,
   greetNpcQuick,
@@ -34,8 +41,11 @@ import {
   sellInventoryItem,
   serializeGameState,
   startCombatEncounter,
+  toggleRecruitCompanion,
+  toggleShadowActive,
   travelToRegion,
   upgradeEquipment,
+  upgradeShadowLevel,
   upgradeSkillLevel,
   useConsumableItem,
 } from './engine';
@@ -389,4 +399,115 @@ test('hydrateStateFromCloudSave safely restores cloud progress and merges defaul
   assert.ok(hydrated.defeatedBosses.includes('market_raider'));
 });
 
+test('companions recruit up to 2, assist in combat, and unleash charged combo attack', () => {
+  let state: GameState = { ...createInitialGameState('طارق'), phase: 'playing' };
+  state = adjustCharacterAffinity(state, 'lian', 40);
+  state = adjustCharacterAffinity(state, 'zayd', 40);
+  state = adjustCharacterAffinity(state, 'nadia', 40);
+  state = toggleRecruitCompanion(state, 'lian');
+  state = toggleRecruitCompanion(state, 'zayd');
+  state = toggleRecruitCompanion(state, 'nadia');
+  assert.equal(state.activeCompanionIds.length, 2);
 
+  state = startCombatEncounter(state, 'stone_sentinel');
+  assert.ok(state.combat);
+  assert.equal(state.combat.comboCharge, 40);
+
+  state = executeCombatTurn(state, { type: 'attack' }, 0.8);
+  assert.ok(state.combat?.companionAssistNote);
+  assert.ok((state.combat?.comboCharge ?? 0) > 40);
+
+  // Ready combo attack deals heavy damage and breaks enemy
+  state = { ...state, combat: { ...state.combat!, hp: 180, maxHp: 180, comboCharge: 100 } };
+  const hpBeforeCombo = state.combat!.hp;
+  state = executeCombatTurn(state, { type: 'combo' }, 0.8);
+  assert.ok(state.combat);
+  assert.ok(state.combat.hp < hpBeforeCombo - 20);
+  assert.equal(state.combat.comboCharge, 0);
+});
+
+test('boss victory sets pendingShadowExtract, shadow extraction/toggle/upgrade work, and titles boost derived stats', () => {
+  let state: GameState = {
+    ...createInitialGameState('طارق'),
+    phase: 'playing',
+  };
+  state = {
+    ...state,
+    player: { ...state.player, gold: 400, shards: 30 },
+  };
+  state = startCombatEncounter(state, 'temple_knight');
+  state = { ...state, combat: { ...state.combat!, hp: 1 } };
+  state = executeCombatTurn(state, { type: 'attack' }, 0.8);
+  assert.ok(state.pendingShadowExtract);
+  assert.equal(state.pendingShadowExtract?.bossId, 'temple_knight');
+
+  const atkBeforeExtract = getGameDerivedStats(state).attack;
+  state = extractShadowFromBoss(state, 'temple_knight', () => 0.1);
+  assert.equal(state.shadows.length, 1);
+  assert.equal(state.shadows[0].active, true);
+  assert.ok(state.unlockedTitleIds.includes('shadow_monarch'));
+  assert.ok(getGameDerivedStats(state).attack > atkBeforeExtract);
+
+  state = upgradeShadowLevel(state, state.shadows[0].id);
+  assert.equal(state.shadows[0].level, 2);
+
+  state = toggleShadowActive(state, state.shadows[0].id);
+  assert.equal(state.shadows[0].active, false);
+
+  state = equipTitle(state, 'shadow_monarch');
+  assert.equal(state.equippedTitleId, 'shadow_monarch');
+});
+
+test('bounty contracts generate up to 3 active and AI story turn spawns real quest + shard rewards', () => {
+  let state: GameState = { ...createInitialGameState('طارق'), phase: 'playing' };
+  const shardsBefore = state.player.shards;
+  state = generateBountyContract(state, () => 0.1);
+  state = generateBountyContract(state, () => 0.4);
+  state = generateBountyContract(state, () => 0.8);
+  state = generateBountyContract(state, () => 0.2);
+  const activeBounties = state.quests.filter((q) => q.category === 'bounty' && q.status === 'active');
+  assert.equal(activeBounties.length, 3);
+
+  state = applyAiStoryTurn(state, 'أستكشف الصدع', {
+    speaker: 'النظام',
+    title: 'عقد طارئ',
+    narrative: ['ظهر بلاغ صيد جديد.'],
+    xpDelta: 40,
+    goldDelta: 30,
+    shardsDelta: 3,
+    hpDelta: 0,
+    mpDelta: 0,
+    factionId: 'guild',
+    factionDelta: 5,
+    spawnQuest: {
+      title: 'مهمة الذكاء الاصطناعي',
+      summary: 'تحقيق ميداني ظهر من قرارك.',
+      rank: 'D',
+      objectiveLabel: 'فحص إشارة الصدع',
+      target: 1,
+      xp: 90,
+      gold: 80,
+      shards: 2,
+      factionId: 'guild',
+    },
+    choices: ['متابعة'],
+  });
+  assert.equal(state.player.shards, shardsBefore + 3);
+  assert.ok(state.quests.some((q) => q.isAiGenerated && q.title === 'مهمة الذكاء الاصطناعي'));
+});
+
+test('3 new interactive puzzles validate solutions cleanly and reward shards', () => {
+  assert.equal(checkMarketWeightsSolution([9, 6, 3]), true);
+  assert.equal(checkMarketWeightsSolution([7, 7, 3]), false);
+  assert.equal(checkFrostConstellationSequence(['crescent', 'spark']), 'progress');
+  assert.equal(checkFrostConstellationSequence(['crescent', 'pole']), 'wrong');
+  assert.equal(checkFrostConstellationSequence(['crescent', 'spark', 'meteor', 'pole']), 'solved');
+  assert.equal(checkHarborCompassSolution(['north', 'east', 'west']), true);
+  assert.equal(checkHarborCompassSolution(['south', 'east', 'west']), false);
+
+  let state = createInitialGameState('طارق');
+  const shardsBefore = state.player.shards;
+  state = claimPuzzleReward(state, 'market_weights');
+  assert.ok(state.solvedPuzzles.includes('market_weights'));
+  assert.ok(state.player.shards > shardsBefore);
+});

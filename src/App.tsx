@@ -42,7 +42,6 @@ import {
   applyAiStoryTurn,
   applyNpcChatReply,
   awakenHunterClass,
-  calculateDerivedStats,
   challengeRegionalBoss,
   chooseStoryOption,
   claimLoyaltyReward,
@@ -50,11 +49,16 @@ import {
   claimQuestReward,
   claimWorldEvent,
   createInitialGameState,
+  dismissShadowExtractPrompt,
   dismissToast,
   equipItem,
+  equipTitle,
   executeCombatTurn,
   exploreCurrentRegion,
+  extractShadowFromBoss,
   formatWorldClock,
+  generateBountyContract,
+  getGameDerivedStats,
   getTimeOfDay,
   greetNpcQuick,
   hydrateStateFromCloudSave,
@@ -62,8 +66,11 @@ import {
   purchaseShopListing,
   sellInventoryItem,
   serializeGameState,
+  toggleRecruitCompanion,
+  toggleShadowActive,
   travelToRegion,
   upgradeEquipment,
+  upgradeShadowLevel,
   upgradeSkillLevel,
   useConsumableItem,
 } from './game/engine';
@@ -396,6 +403,11 @@ export default function App() {
         sk: game.skills.filter((s) => s.unlocked).map((s) => `${s.id}:${s.level ?? 1}`),
         ly: game.claimedLoyaltyIds,
         bs: game.defeatedBosses,
+        ac: game.activeCompanionIds,
+        sd: game.shadows.map((s) => `${s.id}:${s.level}:${s.active ? 1 : 0}`),
+        ut: game.unlockedTitleIds,
+        et: game.equippedTitleId,
+        bc: game.bountiesCompleted,
         pz: game.solvedPuzzles,
         wd: game.worldDay,
         wh: game.worldHour,
@@ -666,11 +678,15 @@ export default function App() {
           systemNote: data.systemNote,
           xpDelta: typeof data.xpDelta === 'number' ? data.xpDelta : 0,
           goldDelta: typeof data.goldDelta === 'number' ? data.goldDelta : 0,
+          shardsDelta: typeof data.shardsDelta === 'number' ? data.shardsDelta : 0,
           hpDelta: typeof data.hpDelta === 'number' ? data.hpDelta : 0,
           mpDelta: typeof data.mpDelta === 'number' ? data.mpDelta : 0,
+          factionId: data.factionId,
+          factionDelta: typeof data.factionDelta === 'number' ? data.factionDelta : 0,
           statBonusKey: data.statBonusKey,
           affinityTargetId: data.affinityTargetId,
           affinityDelta: data.affinityDelta,
+          spawnQuest: data.spawnQuest,
           choices: Array.isArray(data.choices) ? data.choices : [],
         };
         setGame((prev) => {
@@ -679,6 +695,9 @@ export default function App() {
             playSfx('defeat', prev.muted);
           } else {
             playSfx('aiPulse', prev.muted);
+            if (aiTurn.spawnQuest) {
+              triggerFxPulse('مهمة جديدة من القصة!', aiTurn.spawnQuest.title);
+            }
           }
           return next;
         });
@@ -787,7 +806,11 @@ export default function App() {
           affinityDelta: typeof data.affinityDelta === 'number' ? data.affinityDelta : 2,
           xpDelta: typeof data.xpDelta === 'number' ? data.xpDelta : 10,
           goldDelta: typeof data.goldDelta === 'number' ? data.goldDelta : 0,
+          shardsDelta: typeof data.shardsDelta === 'number' ? data.shardsDelta : 0,
+          factionId: data.factionId,
+          factionDelta: typeof data.factionDelta === 'number' ? data.factionDelta : 0,
           hint: typeof data.hint === 'string' ? data.hint : undefined,
+          spawnQuest: data.spawnQuest,
           suggestions: Array.isArray(data.suggestions) ? data.suggestions : [],
         };
 
@@ -798,6 +821,9 @@ export default function App() {
         setGame((prev) => {
           const next = applyNpcChatReply(prev, npc.id, cleaned, safeReply);
           playSfx('aiPulse', prev.muted);
+          if (safeReply.spawnQuest) {
+            triggerFxPulse('عقد صيد من الحوار!', safeReply.spawnQuest.title);
+          }
           return next;
         });
       } catch {
@@ -810,13 +836,27 @@ export default function App() {
   );
 
   const handleCombatAction = useCallback(
-    (action: { type: 'attack' } | { type: 'guard' } | { type: 'skill'; skillId: string }) => {
+    (action: { type: 'attack' } | { type: 'guard' } | { type: 'combo' } | { type: 'skill'; skillId: string }) => {
       setGame((prev) => {
+        const wasBroken = (prev.combat?.brokenTurns ?? 0) > 0;
+        const hadPending = Boolean(prev.pendingShadowExtract);
         const next = executeCombatTurn(prev, action, Math.random());
+        const nowBroken = (next.combat?.brokenTurns ?? 0) > 0;
+
         if (next.phase === 'gameover') {
           playSfx('defeat', prev.muted);
         } else if (!next.combat && prev.combat) {
-          playSfx('victory', prev.muted);
+          if (next.pendingShadowExtract && !hadPending) {
+            playSfx('arise', prev.muted);
+            triggerFxPulse('فرصة استخلاص الظل!', next.pendingShadowExtract.shadowName);
+          } else {
+            playSfx('victory', prev.muted);
+          }
+        } else if (action.type === 'combo') {
+          playSfx('combo', prev.muted);
+          triggerFxPulse('ضربة مدمجة!', 'هجوم مشترك مع رفاقك');
+        } else if (nowBroken && !wasBroken) {
+          playSfx('break', prev.muted);
         } else if (action.type === 'guard') {
           playSfx('block', prev.muted);
         } else if (next.combat?.floatingPop?.tone === 'heal') {
@@ -829,8 +869,95 @@ export default function App() {
         return next;
       });
     },
-    []
+    [triggerFxPulse]
   );
+
+  const handleToggleCompanion = useCallback(
+    (characterId: CharacterId) => {
+      setGame((prev) => {
+        const wasActive = prev.activeCompanionIds.includes(characterId);
+        const next = toggleRecruitCompanion(prev, characterId);
+        if (next !== prev) {
+          playSfx(wasActive ? 'click' : 'awaken', prev.muted);
+          if (!wasActive) {
+            const npc = next.characters.find((c) => c.id === characterId);
+            if (npc) triggerFxPulse('انضم رفيق جديد!', npc.name);
+          }
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleExtractShadow = useCallback(
+    (bossId: string) => {
+      setGame((prev) => {
+        const prevCount = prev.shadows.length;
+        const next = extractShadowFromBoss(prev, bossId, Math.random);
+        if (next.shadows.length > prevCount) {
+          const added = next.shadows[next.shadows.length - 1];
+          playSfx('arise', prev.muted);
+          triggerFxPulse('انهض! (Arise)', `انضم «${added.name}» إلى جيش ظلالك`);
+        } else if (next !== prev) {
+          playSfx('warning', prev.muted);
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleDismissShadowExtract = useCallback(() => {
+    setGame((prev) => dismissShadowExtractPrompt(prev));
+  }, []);
+
+  const handleToggleShadowActive = useCallback((shadowId: string) => {
+    setGame((prev) => {
+      const next = toggleShadowActive(prev, shadowId);
+      if (next !== prev) playSfx('click', prev.muted);
+      return next;
+    });
+  }, []);
+
+  const handleUpgradeShadow = useCallback(
+    (shadowId: string) => {
+      setGame((prev) => {
+        const next = upgradeShadowLevel(prev, shadowId);
+        if (next !== prev && next.player.gold < prev.player.gold) {
+          playSfx('levelUp', prev.muted);
+          const sh = next.shadows.find((s) => s.id === shadowId);
+          if (sh) triggerFxPulse('تعزيز ظل!', `${sh.name} Lv.${sh.level}`);
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleEquipTitle = useCallback(
+    (titleId: string) => {
+      setGame((prev) => {
+        const next = equipTitle(prev, titleId);
+        if (next !== prev) {
+          playSfx('awaken', prev.muted);
+          triggerFxPulse('تم تجهيز اللقب!', next.player.title);
+        }
+        return next;
+      });
+    },
+    [triggerFxPulse]
+  );
+
+  const handleGenerateBounty = useCallback(() => {
+    setGame((prev) => {
+      const next = generateBountyContract(prev, Math.random);
+      if (next.quests.length > prev.quests.length) {
+        playSfx('chime', prev.muted);
+      }
+      return next;
+    });
+  }, []);
 
   const handleAllocateStat = useCallback((stat: StatKey) => {
     setGame((prev) => {
@@ -1102,8 +1229,8 @@ export default function App() {
   ]);
 
   const derived = useMemo(
-    () => calculateDerivedStats(game.player.stats, game.inventory),
-    [game.player.stats, game.inventory]
+    () => getGameDerivedStats(game),
+    [game]
   );
 
   const { widths: desktopWidths } = useMemo(
@@ -1336,6 +1463,7 @@ export default function App() {
                 quests={game.quests}
                 onAdvanceObjective={handleAdvanceQuestObjective}
                 onClaimReward={handleClaimQuest}
+                onGenerateBounty={handleGenerateBounty}
               />
             </FloatingWindow>
           ) : null}
@@ -1369,9 +1497,14 @@ export default function App() {
                 activeAiTurn={game.activeAiTurn}
                 aiLoading={aiLoading}
                 aiError={aiError}
+                activeCompanionIds={game.activeCompanionIds}
+                shadows={game.shadows}
+                pendingShadowExtract={game.pendingShadowExtract}
                 onChoose={handleChooseStory}
                 onCombatAction={handleCombatAction}
                 onUseItem={handleUseItem}
+                onExtractShadow={handleExtractShadow}
+                onDismissShadowExtract={handleDismissShadowExtract}
                 onSubmitAiAction={handleSubmitAiAction}
                 onDismissAiTurn={() => {
                   setAiError(null);
@@ -1402,7 +1535,10 @@ export default function App() {
                 player={game.player}
                 derived={derived}
                 inventory={game.inventory}
+                unlockedTitleIds={game.unlockedTitleIds}
+                equippedTitleId={game.equippedTitleId}
                 onAllocateStat={handleAllocateStat}
+                onEquipTitle={handleEquipTitle}
               />
             </FloatingWindow>
           ) : null}
@@ -1431,11 +1567,17 @@ export default function App() {
                 playerShards={game.player.shards ?? 0}
                 hunterClassId={game.player.hunterClassId}
                 factions={game.factions}
+                shadows={game.shadows}
+                activeCompanionIds={game.activeCompanionIds}
+                pendingShadowExtract={game.pendingShadowExtract}
                 onUseItem={handleUseItem}
                 onEquipItem={handleEquipItem}
                 onSellItem={handleSellItem}
                 onAwakenClass={handleAwakenClass}
                 onUpgradeSkill={handleUpgradeSkill}
+                onExtractShadow={handleExtractShadow}
+                onToggleShadowActive={handleToggleShadowActive}
+                onUpgradeShadow={handleUpgradeShadow}
               />
             </FloatingWindow>
           ) : null}
@@ -1495,6 +1637,7 @@ export default function App() {
                 inventory={game.inventory}
                 claimedLoyaltyIds={game.claimedLoyaltyIds}
                 defeatedBosses={game.defeatedBosses}
+                activeCompanionIds={game.activeCompanionIds}
                 onTravelRegion={handleTravelRegion}
                 onExploreRegion={handleExploreRegion}
                 onChallengeBoss={handleChallengeBoss}
@@ -1502,6 +1645,7 @@ export default function App() {
                 onClaimEvent={handleClaimWorldEvent}
                 onQuickGreetNpc={handleQuickGreetNpc}
                 onOpenNpcChat={handleOpenNpcChat}
+                onToggleCompanion={handleToggleCompanion}
                 onClaimLoyalty={handleClaimLoyalty}
                 onPurchaseListing={handlePurchaseListing}
                 onUpgradeEquipment={handleUpgradeEquipment}
@@ -1585,9 +1729,14 @@ export default function App() {
                   activeAiTurn={game.activeAiTurn}
                   aiLoading={aiLoading}
                   aiError={aiError}
+                  activeCompanionIds={game.activeCompanionIds}
+                  shadows={game.shadows}
+                  pendingShadowExtract={game.pendingShadowExtract}
                   onChoose={handleChooseStory}
                   onCombatAction={handleCombatAction}
                   onUseItem={handleUseItem}
+                  onExtractShadow={handleExtractShadow}
+                  onDismissShadowExtract={handleDismissShadowExtract}
                   onSubmitAiAction={handleSubmitAiAction}
                   onDismissAiTurn={() => {
                     setAiError(null);
@@ -1616,7 +1765,10 @@ export default function App() {
                   player={game.player}
                   derived={derived}
                   inventory={game.inventory}
+                  unlockedTitleIds={game.unlockedTitleIds}
+                  equippedTitleId={game.equippedTitleId}
                   onAllocateStat={handleAllocateStat}
+                  onEquipTitle={handleEquipTitle}
                 />
               </FloatingWindow>
             ) : null}
@@ -1641,6 +1793,7 @@ export default function App() {
                   quests={game.quests}
                   onAdvanceObjective={handleAdvanceQuestObjective}
                   onClaimReward={handleClaimQuest}
+                  onGenerateBounty={handleGenerateBounty}
                 />
               </FloatingWindow>
             ) : null}
@@ -1668,11 +1821,17 @@ export default function App() {
                   playerShards={game.player.shards ?? 0}
                   hunterClassId={game.player.hunterClassId}
                   factions={game.factions}
+                  shadows={game.shadows}
+                  activeCompanionIds={game.activeCompanionIds}
+                  pendingShadowExtract={game.pendingShadowExtract}
                   onUseItem={handleUseItem}
                   onEquipItem={handleEquipItem}
                   onSellItem={handleSellItem}
                   onAwakenClass={handleAwakenClass}
                   onUpgradeSkill={handleUpgradeSkill}
+                  onExtractShadow={handleExtractShadow}
+                  onToggleShadowActive={handleToggleShadowActive}
+                  onUpgradeShadow={handleUpgradeShadow}
                 />
               </FloatingWindow>
             ) : null}
@@ -1729,6 +1888,7 @@ export default function App() {
                   inventory={game.inventory}
                   claimedLoyaltyIds={game.claimedLoyaltyIds}
                   defeatedBosses={game.defeatedBosses}
+                  activeCompanionIds={game.activeCompanionIds}
                   onTravelRegion={handleTravelRegion}
                   onExploreRegion={handleExploreRegion}
                   onChallengeBoss={handleChallengeBoss}
@@ -1736,6 +1896,7 @@ export default function App() {
                   onClaimEvent={handleClaimWorldEvent}
                   onQuickGreetNpc={handleQuickGreetNpc}
                   onOpenNpcChat={handleOpenNpcChat}
+                  onToggleCompanion={handleToggleCompanion}
                   onClaimLoyalty={handleClaimLoyalty}
                   onPurchaseListing={handlePurchaseListing}
                   onUpgradeEquipment={handleUpgradeEquipment}

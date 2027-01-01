@@ -500,7 +500,7 @@ export const INITIAL_WORLD_REGIONS: WorldRegion[] = [
   },
 ];
 
-export const PUZZLE_CATALOG: Record<PuzzleId, PuzzleMeta> = {
+export const PUZZLE_CATALOG: Record<'system_cipher' | 'temple_seal', PuzzleMeta> = {
   system_cipher: {
     id: 'system_cipher',
     title: 'لغز شيفرة الواجهة الصامتة',
@@ -624,6 +624,7 @@ export const QUEST_CATEGORY_LABELS: Record<string, string> = {
   main: 'الرئيسية',
   daily: 'اليومية',
   side: 'الفرعية',
+  bounty: 'العقود',
   hidden: 'المخفية',
   penalty: 'العقوبة',
 };

@@ -76,7 +76,9 @@ service cloud.firestore {
           'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
           'hp', 'mp', 'unspentPoints', 'stats', 'factions',
           'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
-          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'claimedLoyaltyIds', 'defeatedBosses',
+          'activeCompanionIds', 'shadowIds', 'unlockedTitleIds', 'equippedTitleId', 'bountiesCompleted',
+          'affinities', 'questStatuses',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
@@ -85,7 +87,9 @@ service cloud.firestore {
           'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
           'hp', 'mp', 'unspentPoints', 'stats', 'factions',
           'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
-          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'claimedLoyaltyIds', 'defeatedBosses',
+          'activeCompanionIds', 'shadowIds', 'unlockedTitleIds', 'equippedTitleId', 'bountiesCompleted',
+          'affinities', 'questStatuses',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
@@ -114,6 +118,11 @@ service cloud.firestore {
         && isBoundedStringList(data.flags, 100)
         && isBoundedStringList(data.claimedLoyaltyIds, 32)
         && isBoundedStringList(data.defeatedBosses, 20)
+        && isBoundedStringList(data.activeCompanionIds, 2)
+        && isBoundedStringList(data.shadowIds, 12)
+        && isBoundedStringList(data.unlockedTitleIds, 20)
+        && data.equippedTitleId is string && data.equippedTitleId.size() >= 1 && data.equippedTitleId.size() <= 64
+        && data.bountiesCompleted is number && data.bountiesCompleted >= 0 && data.bountiesCompleted <= 10000
         && data.affinities is map && data.affinities.keys().size() <= 20
         && data.questStatuses is map && data.questStatuses.keys().size() <= 30
         && data.createdAt is timestamp
@@ -144,7 +153,9 @@ service cloud.firestore {
           'currentNodeId', 'currentRegionId', 'worldHour', 'worldDay', 'worldWeather',
           'hp', 'mp', 'unspentPoints', 'stats', 'factions',
           'inventory', 'unlockedSkills', 'solvedPuzzles', 'flags',
-          'claimedLoyaltyIds', 'defeatedBosses', 'affinities', 'questStatuses',
+          'claimedLoyaltyIds', 'defeatedBosses',
+          'activeCompanionIds', 'shadowIds', 'unlockedTitleIds', 'equippedTitleId', 'bountiesCompleted',
+          'affinities', 'questStatuses',
           'updatedAt'
         ]);
 

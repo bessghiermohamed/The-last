@@ -2,7 +2,7 @@ export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'per' | 'wil';
 
 export type HunterRank = 'E' | 'D' | 'C' | 'B' | 'A' | 'S';
 
-export type QuestCategory = 'main' | 'daily' | 'side' | 'hidden' | 'penalty';
+export type QuestCategory = 'main' | 'daily' | 'side' | 'bounty' | 'hidden' | 'penalty';
 
 export type QuestStatus = 'locked' | 'active' | 'completed' | 'claimed' | 'failed';
 
@@ -24,7 +24,12 @@ export type CharacterId =
   | 'youssef'
   | 'mira';
 
-export type PuzzleId = 'temple_seal' | 'system_cipher';
+export type PuzzleId =
+  | 'temple_seal'
+  | 'system_cipher'
+  | 'market_weights'
+  | 'frost_constellation'
+  | 'harbor_compass';
 
 export type WorldTimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
@@ -146,13 +151,88 @@ export interface NpcChatMessage {
   timeLabel: string;
 }
 
+export type StatusEffectId = 'bleed' | 'burn' | 'frost' | 'stun' | 'break_vuln';
+
+export interface ActiveStatusEffect {
+  id: StatusEffectId;
+  label: string;
+  turns: number;
+  potency: number;
+}
+
+export interface CompanionDef {
+  id: CharacterId;
+  name: string;
+  roleLabel: string;
+  comboName: string;
+  comboDescription: string;
+  assistDamage: number;
+  assistHeal: number;
+  assistBreak: number;
+  statusApplied?: StatusEffectId;
+  affinityRequired: number;
+  factionId: FactionId;
+  accentHex: string;
+}
+
+export interface ShadowSoldier {
+  id: string;
+  bossId: string;
+  name: string;
+  rank: HunterRank;
+  title: string;
+  powerBonus: number;
+  attackBonus: number;
+  breakBonus: number;
+  level: number;
+  active: boolean;
+  accentHex: string;
+}
+
+export interface TitleDef {
+  id: string;
+  name: string;
+  description: string;
+  rarity: HunterRank;
+  statBonus: Partial<Stats>;
+  attackBonus?: number;
+  defenseBonus?: number;
+  critBonus?: number;
+  unlockHint: string;
+}
+
+export interface PendingShadowExtract {
+  bossId: string;
+  name: string;
+  rank: HunterRank;
+  shadowName: string;
+  shadowTitle: string;
+  accentHex: string;
+}
+
+export interface SpawnedQuestSpec {
+  title: string;
+  summary: string;
+  rank: HunterRank;
+  objectiveLabel: string;
+  target: number;
+  xp: number;
+  gold: number;
+  shards: number;
+  factionId: FactionId;
+}
+
 export interface NpcChatReply {
   reply: string;
   mood: string;
   affinityDelta: number;
   xpDelta: number;
   goldDelta: number;
+  shardsDelta?: number;
+  factionId?: FactionId;
+  factionDelta?: number;
   hint?: string;
+  spawnQuest?: SpawnedQuestSpec;
   suggestions: string[];
 }
 
@@ -193,11 +273,15 @@ export interface AiStoryTurn {
   systemNote?: string;
   xpDelta: number;
   goldDelta: number;
+  shardsDelta?: number;
   hpDelta: number;
   mpDelta: number;
   statBonusKey?: StatKey;
   affinityTargetId?: CharacterId;
   affinityDelta?: number;
+  factionId?: FactionId;
+  factionDelta?: number;
+  spawnQuest?: SpawnedQuestSpec;
   choices: string[];
   playerAction?: string;
 }
@@ -239,6 +323,9 @@ export interface QuestObjective {
 export interface QuestReward {
   xp: number;
   gold: number;
+  shards?: number;
+  factionId?: FactionId;
+  factionRep?: number;
   statPoints?: number;
   title?: string;
   itemId?: string;
@@ -259,6 +346,9 @@ export interface Quest {
   chapterHint?: number;
   repeatable?: boolean;
   timesCompleted?: number;
+  isAiGenerated?: boolean;
+  regionId?: string;
+  bossId?: string;
 }
 
 export interface Skill {
@@ -404,7 +494,14 @@ export interface CombatState {
   inspected: boolean;
   victoryNodeId: string;
   lastFeedback: string;
-  floatingPop?: { id: number; text: string; tone: 'damage' | 'crit' | 'heal' | 'block' };
+  breakMax: number;
+  breakCurrent: number;
+  brokenTurns: number;
+  enemyStatuses: ActiveStatusEffect[];
+  comboCharge: number;
+  companionAssistNote?: string;
+  shadowAssistNote?: string;
+  floatingPop?: { id: number; text: string; tone: 'damage' | 'crit' | 'heal' | 'block' | 'break' };
   enemyFlash?: number;
   playerHit?: number;
   bossPhaseTwo?: boolean;
@@ -488,6 +585,12 @@ export interface GameState {
   factions: FactionReputation;
   claimedLoyaltyIds: string[];
   defeatedBosses: string[];
+  activeCompanionIds: CharacterId[];
+  shadows: ShadowSoldier[];
+  pendingShadowExtract: PendingShadowExtract | null;
+  unlockedTitleIds: string[];
+  equippedTitleId: string;
+  bountiesCompleted: number;
   npcChats: Partial<Record<CharacterId, NpcChatMessage[]>>;
   npcTalkedCount: number;
   solvedPuzzles: PuzzleId[];

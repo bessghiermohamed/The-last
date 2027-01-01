@@ -127,6 +127,11 @@ export interface CloudSavePayload {
   flags: string[];
   claimedLoyaltyIds: string[];
   defeatedBosses: string[];
+  activeCompanionIds: string[];
+  shadowIds: string[];
+  unlockedTitleIds: string[];
+  equippedTitleId: string;
+  bountiesCompleted: number;
   affinities: Record<string, number>;
   questStatuses: Record<string, string>;
 }
@@ -149,7 +154,7 @@ export function buildCloudSavePayload(uid: string, state: GameState): CloudSaveP
 
   return {
     ownerId: uid,
-    schemaVersion: 2,
+    schemaVersion: 3,
     playerName: (state.player.name.trim() || 'طارق').slice(0, 40),
     level: clampNum(state.player.level, 1, 99),
     xp: clampNum(state.player.xp, 0, 1000000),
@@ -194,6 +199,11 @@ export function buildCloudSavePayload(uid: string, state: GameState): CloudSaveP
     flags: state.player.flags.map((f) => f.slice(0, 80)).slice(0, 100),
     claimedLoyaltyIds: state.claimedLoyaltyIds.map((id) => id.slice(0, 80)).slice(0, 32),
     defeatedBosses: state.defeatedBosses.map((id) => id.slice(0, 80)).slice(0, 20),
+    activeCompanionIds: state.activeCompanionIds.map((id) => id.slice(0, 40)).slice(0, 2),
+    shadowIds: state.shadows.map((s) => s.id.slice(0, 64)).slice(0, 12),
+    unlockedTitleIds: state.unlockedTitleIds.map((id) => id.slice(0, 64)).slice(0, 20),
+    equippedTitleId: (state.equippedTitleId || 'candidate').slice(0, 64),
+    bountiesCompleted: clampNum(state.bountiesCompleted ?? 0, 0, 10000),
     affinities,
     questStatuses,
   };

@@ -1,15 +1,21 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
+  Compass,
   KeyRound,
   RotateCcw,
+  Scale,
+  Star,
   X,
 } from 'lucide-react';
 import {
+  checkFrostConstellationSequence,
+  checkHarborCompassSolution,
+  checkMarketWeightsSolution,
   checkSystemCipherSequence,
   checkTempleSealSolution,
+  getPuzzleMetaById,
 } from '../game/engine';
-import { PUZZLE_CATALOG } from '../game/storyData';
 import type { PuzzleId } from '../game/types';
 
 interface PuzzleModalProps {
@@ -35,6 +41,30 @@ const SEAL_SYMBOLS: Array<{ id: SealSymbol; label: string }> = [
   { id: 'scale', label: 'الميزان' },
   { id: 'crown', label: 'التاج' },
 ];
+
+type StarId = 'crescent' | 'spark' | 'meteor' | 'pole';
+const STAR_NODES: Array<{ id: StarId; label: string; brightness: string }> = [
+  { id: 'meteor', label: 'الشهاب', brightness: 'شدة 3' },
+  { id: 'crescent', label: 'الهلال', brightness: 'شدة 1' },
+  { id: 'pole', label: 'القطب', brightness: 'شدة 4' },
+  { id: 'spark', label: 'الشرارة', brightness: 'شدة 2' },
+];
+
+type CompassDir = 'north' | 'east' | 'south' | 'west';
+const COMPASS_LABELS: Record<CompassDir, string> = {
+  north: 'الشمال',
+  east: 'الشرق',
+  south: 'الجنوب',
+  west: 'الغرب',
+};
+const COMPASS_ROTATION: Record<CompassDir, string> = {
+  north: 'rotate(0deg)',
+  east: 'rotate(90deg)',
+  south: 'rotate(180deg)',
+  west: 'rotate(270deg)',
+};
+
+const WEIGHT_OPTIONS = [3, 4, 6, 7, 9];
 
 function RuneGlyph({ type }: { type: CipherRune | SealSymbol }) {
   switch (type) {
@@ -99,12 +129,19 @@ export function PuzzleModal({
   onSolve,
   onClose,
 }: PuzzleModalProps) {
-  const meta = PUZZLE_CATALOG[puzzleId];
+  const meta = getPuzzleMetaById(puzzleId);
   const [entered, setEntered] = useState<CipherRune[]>([]);
   const [rings, setRings] = useState<[SealSymbol, SealSymbol, SealSymbol]>([
     'sword',
     'scale',
     'crown',
+  ]);
+  const [weights, setWeights] = useState<number[]>([]);
+  const [stars, setStars] = useState<StarId[]>([]);
+  const [dials, setDials] = useState<[CompassDir, CompassDir, CompassDir]>([
+    'south',
+    'north',
+    'east',
   ]);
   const [feedback, setFeedback] = useState<string>(
     alreadySolved ? 'تم فتح هذا اللغز سابقاً، ويمكنك حله مجدداً للتجربة.' : 'اقرأ التلميح بعناية ثم طبّق الترتيب الصحيح.'
@@ -160,7 +197,68 @@ export function PuzzleModal({
     }
   };
 
+  const handleAddWeight = (w: number) => {
+    if (solvedNow || weights.length >= 5) return;
+    onTickSfx();
+    const next = [...weights, w];
+    const sum = next.reduce((a, b) => a + b, 0);
+    setWeights(next);
+    if (sum === 18 && checkMarketWeightsSolution(next)) {
+      setSolvedNow(true);
+      setFeedback('توازنت كفّة الشظايا عند 18 بالضبط! فُتحت خزانة كريم.');
+      onSolve(puzzleId);
+    } else if (sum > 18) {
+      setWeights([]);
+      triggerError(`تجاوزت الكتلة (${sum} > 18)! أُفرغت الكفّة.`);
+    } else {
+      setFeedback(`الوزن الحالي ${sum} / 18. أضف المزيد أو صفّر الكفّة.`);
+    }
+  };
+
+  const handleStarTap = (starId: StarId) => {
+    if (solvedNow) return;
+    onTickSfx();
+    const next = [...stars, starId];
+    const result = checkFrostConstellationSequence(next);
+    if (result === 'wrong') {
+      setStars([]);
+      triggerError('انقطع خط النجوم! ابدأ من الهلال ثم الشرارة فالشهاب فالقطب.');
+      return;
+    }
+    setStars(next);
+    if (result === 'solved') {
+      setSolvedNow(true);
+      setFeedback('أضاءت كوكبة قمم الجليد بالكامل! انفتحت بوابة الشفق.');
+      onSolve(puzzleId);
+    } else {
+      setFeedback(`نجمة صحيحة (${next.length}/4). تابع بالشدة الأعلى.`);
+    }
+  };
+
+  const handleRotateDial = (idx: 0 | 1 | 2) => {
+    if (solvedNow) return;
+    onTickSfx();
+    const order: CompassDir[] = ['north', 'east', 'south', 'west'];
+    const next = [...dials] as [CompassDir, CompassDir, CompassDir];
+    next[idx] = order[(order.indexOf(dials[idx]) + 1) % order.length];
+    setDials(next);
+    setFeedback('تم تدوير إبرة البوصلة. اضغط «تأكيد المسار» بعد ضبط الإبر الثلاث.');
+  };
+
+  const handleVerifyCompass = () => {
+    if (solvedNow) return;
+    if (checkHarborCompassSolution(dials)) {
+      setSolvedNow(true);
+      setFeedback('استقرت بوصلة المنارة! أضاءت مسارات العبور الآمنة.');
+      onSolve(puzzleId);
+    } else {
+      triggerError('المسار خاطئ. وجّه المقدمة شمالاً والوسط شرقاً والخلفية غرباً.');
+    }
+  };
+
   const ringLabels = ['القمة (١)', 'الوسط (٢)', 'القاعدة (٣)'];
+  const dialLabels = ['المقدمة', 'الوسط', 'الخلفية'];
+  const currentWeightSum = weights.reduce((a, b) => a + b, 0);
 
   return (
     <div
@@ -249,7 +347,7 @@ export function PuzzleModal({
               ))}
             </div>
           </div>
-        ) : (
+        ) : puzzleId === 'temple_seal' ? (
           <div className="space-y-4">
             <div className="grid grid-cols-3 gap-3">
               {([0, 1, 2] as const).map((idx) => {
@@ -283,6 +381,117 @@ export function PuzzleModal({
               </button>
             ) : null}
           </div>
+        ) : puzzleId === 'market_weights' ? (
+          <div className="space-y-4">
+            <div className="p-4 bg-[#071021] border border-[#E5B85C]/35 rounded-sm flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs text-[#E5C982]">
+                <Scale className="w-4 h-4" />
+                <span>الوزن على الكفّة</span>
+              </span>
+              <span dir="ltr" className="font-mono-num text-xl font-bold text-[#F5F9FF]">
+                {currentWeightSum} / 18
+              </span>
+            </div>
+            {weights.length > 0 ? (
+              <div dir="ltr" className="flex flex-wrap gap-1.5 justify-center font-mono-num text-xs text-[#7BE2BE]">
+                {weights.map((w, i) => (
+                  <span key={i} className="px-2 py-1 bg-[#0E2438] border border-[#3CD19F]/35 rounded-[2px]">
+                    +{w}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <div className="grid grid-cols-5 gap-2">
+              {WEIGHT_OPTIONS.map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  dir="ltr"
+                  disabled={solvedNow}
+                  onClick={() => handleAddWeight(w)}
+                  className="py-3 bg-[#0D1F3D] hover:bg-[#18386B] border border-[#5CA8F8]/35 hover:border-[#E5B85C]/65 text-white font-mono-num text-base font-bold rounded-sm transition-colors disabled:opacity-55"
+                >
+                  +{w}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : puzzleId === 'frost_constellation' ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-4 gap-2">
+              {[0, 1, 2, 3].map((slot) => {
+                const chosen = stars[slot];
+                const metaStar = STAR_NODES.find((s) => s.id === chosen);
+                return (
+                  <div
+                    key={slot}
+                    className={`h-14 rounded-sm border flex flex-col items-center justify-center gap-0.5 text-xs ${
+                      metaStar
+                        ? 'bg-[#112A4E] border-[#79C7FF]/70 text-[#DFF1FF]'
+                        : 'bg-[#071021] border-white/15 text-[#586D88]'
+                    }`}
+                  >
+                    {metaStar ? (
+                      <>
+                        <Star className="w-4 h-4 text-[#F0CB75]" />
+                        <span className="text-[10px]">{metaStar.label}</span>
+                      </>
+                    ) : (
+                      <span dir="ltr" className="font-mono-num">{slot + 1}</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {STAR_NODES.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  disabled={solvedNow}
+                  onClick={() => handleStarTap(st.id)}
+                  className="py-3 px-2 rounded-sm bg-[#0D1F3D] hover:bg-[#18386B] border border-[#5CA8F8]/35 hover:border-[#7AC8FF] flex flex-col items-center gap-1 text-[#F0F7FF] transition-colors disabled:opacity-55"
+                >
+                  <Star className="w-5 h-5 text-[#7DC8FF]" />
+                  <span className="text-xs font-semibold">{st.label}</span>
+                  <span className="text-[10px] text-[#98B4D4]">{st.brightness}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              {([0, 1, 2] as const).map((idx) => {
+                const dir = dials[idx];
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={solvedNow}
+                    onClick={() => handleRotateDial(idx)}
+                    className="py-4 px-2 rounded-sm bg-[#0D1F3D] hover:bg-[#18386B] border border-[#5CA8F8]/35 hover:border-[#E5B85C]/65 flex flex-col items-center justify-center gap-2 text-[#F3F8FE] transition-colors disabled:opacity-60"
+                  >
+                    <span className="text-[10px] text-[#94AED0]">{dialLabels[idx]}</span>
+                    <Compass
+                      className="w-8 h-8 text-[#F0CB75] transition-transform duration-200"
+                      style={{ transform: COMPASS_ROTATION[dir] }}
+                    />
+                    <span className="text-xs font-semibold">{COMPASS_LABELS[dir]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {!solvedNow ? (
+              <button
+                type="button"
+                onClick={handleVerifyCompass}
+                className="w-full py-2.5 bg-[#1B427A] hover:bg-[#25579E] border border-[#72BCFF]/60 text-white text-sm font-semibold rounded-sm transition-colors"
+              >
+                تأكيد مسار البوصلة
+              </button>
+            ) : null}
+          </div>
         )}
 
         {/* Feedback */}
@@ -301,12 +510,14 @@ export function PuzzleModal({
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-          {!solvedNow && puzzleId === 'system_cipher' ? (
+          {!solvedNow && (puzzleId === 'system_cipher' || puzzleId === 'market_weights' || puzzleId === 'frost_constellation') ? (
             <button
               type="button"
               onClick={() => {
                 setEntered([]);
-                setFeedback('أُعيد تعيين التسلسل.');
+                setWeights([]);
+                setStars([]);
+                setFeedback('أُعيد تعيين المحاولة.');
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-[#0E1E38] hover:bg-[#172F54] border border-white/15 text-[#B9CCE3] rounded-[2px] transition-colors"
             >

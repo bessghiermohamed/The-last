@@ -332,10 +332,34 @@ body {
   animation: cutsceneTextRise 620ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
 }
 
+@keyframes bossHitFlash {
+  0% { filter: brightness(1); transform: translateX(0); }
+  22% { filter: brightness(1.75) saturate(1.25); transform: translateX(-5px) scale(1.015); }
+  55% { filter: brightness(1.15); transform: translateX(4px); }
+  100% { filter: brightness(1); transform: translateX(0) scale(1); }
+}
+
+@keyframes shadowSurge {
+  0% { opacity: 0; transform: scale(0.95) translateY(8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.animate-boss-hit {
+  animation: bossHitFlash 280ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, filter;
+}
+
+.animate-shadow-surge {
+  animation: shadowSurge 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-sys-in,
   .animate-float-pop,
   .animate-sys-shake,
+  .animate-boss-hit,
+  .animate-shadow-surge,
   .animate-rift-particle,
   .animate-weather-rain,
   .animate-weather-mist,

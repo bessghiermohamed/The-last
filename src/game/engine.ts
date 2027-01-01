@@ -22,7 +22,18 @@ import {
   SHOP_LISTINGS,
   applyDiscount,
 } from './economyData';
+import {
+  BOUNTY_TEMPLATES,
+  COMPANION_BY_ID,
+  EXTRA_PUZZLES,
+  FROST_CONSTELLATION_SOLUTION,
+  HARBOR_COMPASS_SOLUTION,
+  SHADOW_TEMPLATES,
+  STATUS_META,
+  TITLE_CATALOG,
+} from './expansionData';
 import type {
+  ActiveStatusEffect,
   AiStoryTurn,
   CharacterId,
   ChoiceEffect,
@@ -36,14 +47,18 @@ import type {
   LogEntry,
   NpcChatMessage,
   NpcChatReply,
+  PendingShadowExtract,
   PlayerState,
   PuzzleId,
   Quest,
   QuestCategory,
   RunSummary,
+  ShadowSoldier,
   Skill,
+  SpawnedQuestSpec,
   StatKey,
   Stats,
+  StatusEffectId,
   StoryChoice,
   WorldEventEntry,
   WorldTimeOfDay,
@@ -70,11 +85,17 @@ export function getXpRequiredForLevel(level: number): number {
 
 export function calculateDerivedStats(
   stats: Stats,
-  inventory: InventoryItem[]
+  inventory: InventoryItem[],
+  extras?: {
+    equippedTitleId?: string;
+    shadows?: ShadowSoldier[];
+    activeCompanionIds?: CharacterId[];
+  }
 ): DerivedStats {
   const effective: Stats = { ...stats };
   let weaponBonus = 0;
   let armorBonus = 0;
+  let critBonus = 0;
 
   for (const item of inventory) {
     if (!item.equipped) continue;
@@ -91,13 +112,42 @@ export function calculateDerivedStats(
     }
   }
 
+  // Equippable Title bonuses
+  if (extras?.equippedTitleId) {
+    const titleDef = TITLE_CATALOG.find((t) => t.id === extras.equippedTitleId);
+    if (titleDef) {
+      weaponBonus += titleDef.attackBonus ?? 0;
+      armorBonus += titleDef.defenseBonus ?? 0;
+      critBonus += titleDef.critBonus ?? 0;
+      for (const key of Object.keys(titleDef.statBonus) as StatKey[]) {
+        effective[key] += titleDef.statBonus[key] ?? 0;
+      }
+    }
+  }
+
+  // Active Shadow Army aura bonuses
+  if (extras?.shadows) {
+    for (const sh of extras.shadows) {
+      if (!sh.active) continue;
+      weaponBonus += Math.round(sh.powerBonus * (1 + (Math.max(1, sh.level) - 1) * 0.25));
+      armorBonus += Math.round(sh.powerBonus * 0.35);
+    }
+  }
+
+  // Active companion aura (+2 def & +2 atk per companion)
+  const compCount = extras?.activeCompanionIds?.length ?? 0;
+  if (compCount > 0) {
+    weaponBonus += compCount * 3;
+    armorBonus += compCount * 2;
+  }
+
   return {
     maxHp: 85 + effective.vit * 9 + effective.wil * 2,
     maxMp: 35 + effective.int * 7 + effective.wil * 2,
     attack: 8 + Math.round(effective.str * 1.9 + effective.agi * 0.5) + weaponBonus,
     defense: 2 + Math.round(effective.vit * 0.9 + effective.wil * 0.35) + armorBonus,
-    critChance: Math.min(55, 6 + effective.per * 2 + Math.round(effective.agi * 0.6)),
-    evasion: Math.min(40, 4 + effective.agi * 1.8),
+    critChance: Math.min(68, 6 + effective.per * 2 + Math.round(effective.agi * 0.6) + critBonus),
+    evasion: Math.min(42, 4 + effective.agi * 1.8),
   };
 }
 
@@ -276,6 +326,12 @@ export function createInitialGameState(playerName = 'طارق'): GameState {
     factions: { guild: 18, market: 18, academy: 15, wardens: 15 },
     claimedLoyaltyIds: [],
     defeatedBosses: [],
+    activeCompanionIds: [],
+    shadows: [],
+    pendingShadowExtract: null,
+    unlockedTitleIds: ['candidate'],
+    equippedTitleId: 'candidate',
+    bountiesCompleted: 0,
     npcChats: {},
     npcTalkedCount: 0,
     solvedPuzzles: [],
@@ -651,12 +707,16 @@ export function claimQuestReward(state: GameState, questId: string): GameState {
     return { ...q, status: 'claimed' as const };
   });
 
+  const isBounty = quest.category === 'bounty';
+
   let nextState: GameState = {
     ...state,
     quests,
+    bountiesCompleted: state.bountiesCompleted + (isBounty ? 1 : 0),
     player: {
       ...state.player,
       gold: state.player.gold + quest.reward.gold,
+      shards: (state.player.shards ?? 0) + (quest.reward.shards ?? 0),
       unspentPoints: state.player.unspentPoints + (quest.reward.statPoints ?? 0),
       questsClaimed: state.player.questsClaimed + 1,
       title: quest.reward.title ?? state.player.title,
@@ -674,6 +734,9 @@ export function claimQuestReward(state: GameState, questId: string): GameState {
     },
   };
 
+  if (quest.reward.factionId && quest.reward.factionRep) {
+    nextState = adjustFactionReputation(nextState, quest.reward.factionId, quest.reward.factionRep);
+  }
   if (quest.reward.itemId) {
     nextState = addItemToInventory(nextState, quest.reward.itemId, 1);
   }
@@ -681,8 +744,10 @@ export function claimQuestReward(state: GameState, questId: string): GameState {
     nextState = unlockSkill(nextState, quest.reward.skillId);
   }
   nextState = grantXpAndHandleLevelUp(nextState, quest.reward.xp);
+  nextState = syncUnlockedTitles(nextState);
 
   const rewardBits = [`+${quest.reward.xp} خبرة`, `+${quest.reward.gold} ذهب`];
+  if (quest.reward.shards) rewardBits.push(`+${quest.reward.shards} شظايا`);
   if (quest.reward.statPoints) rewardBits.push(`+${quest.reward.statPoints} نقاط`);
 
   nextState = pushLog(
@@ -693,7 +758,7 @@ export function claimQuestReward(state: GameState, questId: string): GameState {
   );
   nextState = pushToast(
     nextState,
-    isDaily ? 'مكافأة يومية' : 'استلام مكافأة',
+    isBounty ? 'مكافأة عقد الصيد' : isDaily ? 'مكافأة يومية' : 'استلام مكافأة',
     `${quest.title} (${rewardBits.join(' · ')})`,
     'success'
   );
@@ -894,6 +959,17 @@ export function startCombatEncounter(
   const template = COMBAT_ENEMIES[combatId] ?? REGIONAL_ENEMIES[combatId];
   if (!template) return state;
 
+  const breakMax =
+    template.rank === 'A'
+      ? 140
+      : template.rank === 'B'
+      ? 110
+      : template.rank === 'C'
+      ? 90
+      : template.rank === 'D'
+      ? 72
+      : 56;
+
   const combat: CombatState = {
     templateId: template.id,
     name: template.name,
@@ -910,10 +986,15 @@ export function startCombatEncounter(
     guarding: false,
     inspected: false,
     victoryNodeId: returnToExplore ? 'RETURN_EXPLORE' : template.victoryNodeId,
-    lastFeedback: `بدأت المواجهة ضد ${template.name}. اقرأ نوايا الخصم قبل كل خطوة.`,
+    breakMax,
+    breakCurrent: breakMax,
+    brokenTurns: 0,
+    enemyStatuses: [],
+    comboCharge: state.activeCompanionIds.length > 0 ? 40 : 0,
+    lastFeedback: `بدأت المواجهة ضد ${template.name}. اكسر درع الخصم واستفد من رفاقك وظلالك.`,
   };
 
-  let nextState: GameState = { ...state, combat };
+  let nextState: GameState = { ...state, combat, pendingShadowExtract: null };
   nextState = pushLog(nextState, 'combat', `بدء القتال ضد: ${template.name} (الرتبة ${template.rank}).`, 'danger');
   return nextState;
 }
@@ -1052,7 +1133,34 @@ export function chooseStoryOption(
 export type PlayerCombatAction =
   | { type: 'attack' }
   | { type: 'guard' }
+  | { type: 'combo' }
   | { type: 'skill'; skillId: string };
+
+export function getGameDerivedStats(state: GameState): DerivedStats {
+  return calculateDerivedStats(state.player.stats, state.inventory, {
+    equippedTitleId: state.equippedTitleId,
+    shadows: state.shadows,
+    activeCompanionIds: state.activeCompanionIds,
+  });
+}
+
+function addEnemyStatus(
+  list: ActiveStatusEffect[],
+  id: StatusEffectId,
+  turns: number,
+  potency: number
+): ActiveStatusEffect[] {
+  const existing = list.find((s) => s.id === id);
+  const label = STATUS_META[id].label;
+  if (existing) {
+    return list.map((s) =>
+      s.id === id
+        ? { ...s, turns: Math.max(s.turns, turns), potency: Math.max(s.potency, potency) }
+        : s
+    );
+  }
+  return [...list, { id, label, turns, potency }];
+}
 
 export function executeCombatTurn(
   state: GameState,
@@ -1064,7 +1172,7 @@ export function executeCombatTurn(
   const template = COMBAT_ENEMIES[combat.templateId] ?? REGIONAL_ENEMIES[combat.templateId];
   if (!template) return state;
 
-  const derived = calculateDerivedStats(state.player.stats, state.inventory);
+  const derived = getGameDerivedStats(state);
   const effectiveStats = getEffectiveStats(state.player.stats, state.inventory);
   const hasIronWill = state.skills.some((s) => s.id === 'iron_will' && s.unlocked);
   const hasBastion = state.skills.some((s) => s.id === 'iron_will_bastion' && s.unlocked);
@@ -1078,23 +1186,39 @@ export function executeCombatTurn(
   let playerMp = state.player.mp;
   let guarding = false;
   let inspected = combat.inspected;
+  let breakCurrent = combat.breakCurrent ?? combat.breakMax ?? 60;
+  const breakMax = combat.breakMax ?? 60;
+  let brokenTurns = combat.brokenTurns ?? 0;
+  let comboCharge = combat.comboCharge ?? 0;
+  let enemyStatuses: ActiveStatusEffect[] = (combat.enemyStatuses ?? []).map((s) => ({ ...s }));
   let feedback = '';
   let popText = '';
-  let popTone: 'damage' | 'crit' | 'heal' | 'block' = 'damage';
+  let popTone: 'damage' | 'crit' | 'heal' | 'block' | 'break' = 'damage';
   let damageDealt = 0;
+  let breakDmgDealt = 0;
   let enemyFlash = combat.enemyFlash ?? 0;
   let playerHit = combat.playerHit ?? 0;
+  let companionAssistNote: string | undefined;
+  let shadowAssistNote: string | undefined;
 
-  const enemyDefNow = combat.currentIntent.type === 'guard' ? Math.round(combat.defense * 1.4) : combat.defense;
+  const isCurrentlyBroken = brokenTurns > 0;
+  const enemyDefNow = isCurrentlyBroken
+    ? Math.round(combat.defense * 0.45)
+    : combat.currentIntent.type === 'guard'
+    ? Math.round(combat.defense * 1.4)
+    : combat.defense;
+  const brokenMult = isCurrentlyBroken ? 1.35 : 1;
 
   if (action.type === 'attack') {
     const critThreshold = derived.critChance + (hasAssassin ? 12 : 0);
     const isCrit = randomFactor * 100 < critThreshold;
     const baseDmg = Math.max(6, derived.attack * (hasAssassin ? 1.1 : 1) - Math.round(enemyDefNow * 0.55));
-    const bonus = inspected ? 1.25 : 1;
+    const bonus = (inspected ? 1.25 : 1) * brokenMult;
     damageDealt = Math.round(baseDmg * bonus * (isCrit ? 1.6 : 1));
+    breakDmgDealt = isCrit ? 22 : 14;
     enemyHp = Math.max(0, enemyHp - damageDealt);
     playerMp = Math.min(derived.maxMp, playerMp + 6);
+    comboCharge = Math.min(100, comboCharge + (state.activeCompanionIds.length > 0 ? 28 : 12));
     enemyFlash += 1;
     popText = isCrit ? `حرجة! -${damageDealt}` : `-${damageDealt}`;
     popTone = isCrit ? 'crit' : 'damage';
@@ -1104,9 +1228,44 @@ export function executeCombatTurn(
   } else if (action.type === 'guard') {
     guarding = true;
     playerMp = Math.min(derived.maxMp, playerMp + 12);
+    comboCharge = Math.min(100, comboCharge + 14);
     popText = 'دفاع محكم';
     popTone = 'block';
     feedback = 'اتخذت وضعية دفاعية تخفّف الضربة القادمة بنسبة 55% وتستعيد +12 طاقة.';
+  } else if (action.type === 'combo') {
+    const companions = state.activeCompanionIds
+      .map((id) => COMPANION_BY_ID[id])
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    if (companions.length === 0 || comboCharge < 100) {
+      return state;
+    }
+    comboCharge = 0;
+    const compNames = companions.map((c) => c.name).join(' و');
+    const compPower = companions.reduce((sum, c) => sum + c.assistDamage, 0);
+    const compHeal = companions.reduce((sum, c) => sum + c.assistHeal, 0);
+    const compBreak = companions.reduce((sum, c) => sum + c.assistBreak, 0);
+    damageDealt = Math.round((derived.attack * 2.15 + compPower * 2.4) * brokenMult);
+    breakDmgDealt = 28 + compBreak;
+    enemyHp = Math.max(0, enemyHp - damageDealt);
+    if (compHeal > 0) {
+      playerHp = Math.min(derived.maxHp, playerHp + compHeal * 2);
+      playerGhostHp = playerHp;
+    }
+    for (const c of companions) {
+      if (c.statusApplied) {
+        enemyStatuses = addEnemyStatus(
+          enemyStatuses,
+          c.statusApplied,
+          c.statusApplied === 'stun' ? 1 : 3,
+          c.statusApplied === 'bleed' ? 9 : c.statusApplied === 'burn' ? 11 : 6
+        );
+      }
+    }
+    enemyFlash += 1;
+    popText = `ضربة مدمجة! -${damageDealt}`;
+    popTone = 'crit';
+    feedback = `انطلقت ضربة مدمجة مع ${compNames} وألحقت ${damageDealt} ضرراً ساحقاً!`;
+    companionAssistNote = `${companions[0].comboName} مفعّل!`;
   } else if (action.type === 'skill') {
     const skill = state.skills.find((s) => s.id === action.skillId && s.unlocked);
     const actualMpCost = skill ? (hasManaRes ? Math.max(4, Math.round(skill.mpCost * 0.8)) : skill.mpCost) : 0;
@@ -1114,6 +1273,7 @@ export function executeCombatTurn(
       return state;
     }
     playerMp -= actualMpCost;
+    comboCharge = Math.min(100, comboCharge + 24);
     const skillLvBoost = 1 + (Math.max(1, skill.level ?? 1) - 1) * 0.22;
 
     if (skill.effectType === 'heal') {
@@ -1126,19 +1286,102 @@ export function executeCombatTurn(
       feedback = `استخدمت «${skill.name}»: استعدت ${healAmount} صحة ورفعت دفاعك.`;
     } else if (skill.effectType === 'insight') {
       inspected = true;
+      breakDmgDealt = 18;
+      enemyStatuses = addEnemyStatus(enemyStatuses, 'break_vuln', 3, 20);
       popText = 'كشف نقطة الضعف';
       popTone = 'crit';
-      feedback = `عين القارئ حللت الخصم: ${template.weaknessHint} (+25% ضرر قادم).`;
+      feedback = `عين القارئ حللت الخصم: ${template.weaknessHint} (+25% ضرر قادم وكسر درع).`;
     } else {
       const pierceFactor = skill.effectType === 'pierce' ? 0.25 : 0.45;
       const baseDmg = Math.max(10, derived.attack * skill.powerMultiplier * skillLvBoost - enemyDefNow * pierceFactor);
       const isCrit = randomFactor * 100 < derived.critChance + 15 + (hasAssassin ? 12 : 0);
-      damageDealt = Math.round(baseDmg * (inspected ? 1.25 : 1) * (isCrit ? 1.45 : 1));
+      damageDealt = Math.round(baseDmg * (inspected ? 1.25 : 1) * brokenMult * (isCrit ? 1.45 : 1));
+      breakDmgDealt = skill.effectType === 'pierce' ? 28 : 20;
       enemyHp = Math.max(0, enemyHp - damageDealt);
+      if (skill.id === 'shadow_slash' || skill.id === 'shadow_dance') {
+        enemyStatuses = addEnemyStatus(enemyStatuses, 'bleed', 3, 8);
+      } else if (skill.id === 'storm_cleave' || skill.id === 'shard_tempest') {
+        enemyStatuses = addEnemyStatus(enemyStatuses, 'burn', 2, 10);
+      }
       enemyFlash += 1;
       popText = `-${damageDealt}`;
       popTone = isCrit ? 'crit' : 'damage';
       feedback = `أطلقت «${skill.name}» وألحقت ${damageDealt} ضرراً مركزاً!`;
+    }
+  }
+
+  // Passive Companion Auto-Assist each round
+  if (action.type !== 'combo' && state.activeCompanionIds.length > 0 && enemyHp > 0) {
+    const activeComps = state.activeCompanionIds
+      .map((id) => COMPANION_BY_ID[id])
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    let totalCompDmg = 0;
+    let totalCompHeal = 0;
+    for (const c of activeComps) {
+      totalCompDmg += c.assistDamage;
+      totalCompHeal += c.assistHeal;
+      breakDmgDealt += Math.round(c.assistBreak * 0.45);
+      if (c.statusApplied && randomFactor < 0.45) {
+        enemyStatuses = addEnemyStatus(
+          enemyStatuses,
+          c.statusApplied,
+          2,
+          c.statusApplied === 'bleed' ? 6 : c.statusApplied === 'burn' ? 8 : 5
+        );
+      }
+    }
+    if (totalCompDmg > 0) {
+      enemyHp = Math.max(0, enemyHp - totalCompDmg);
+      damageDealt += totalCompDmg;
+    }
+    if (totalCompHeal > 0) {
+      playerHp = Math.min(derived.maxHp, playerHp + totalCompHeal);
+      playerGhostHp = playerHp;
+    }
+    companionAssistNote = `مساندة ${activeComps.map((c) => c.name.split(' ')[0]).join(' و')}: +${totalCompDmg} ضرر${totalCompHeal > 0 ? ` و+${totalCompHeal} صحة` : ''}`;
+  }
+
+  // Deployed Shadow Army Surge each round
+  const activeShadows = state.shadows.filter((s) => s.active);
+  if (activeShadows.length > 0 && enemyHp > 0) {
+    let shDmg = 0;
+    let shBreak = 0;
+    for (const sh of activeShadows) {
+      const lvMult = 1 + (Math.max(1, sh.level) - 1) * 0.25;
+      shDmg += Math.round(sh.attackBonus * 0.6 * lvMult);
+      shBreak += Math.round(sh.breakBonus * 0.35 * lvMult);
+    }
+    enemyHp = Math.max(0, enemyHp - shDmg);
+    damageDealt += shDmg;
+    breakDmgDealt += shBreak;
+    shadowAssistNote = `جيش الظلال (${activeShadows.length}): -${shDmg} ضرر إضافي`;
+  }
+
+  // Apply Status DoTs (bleed / burn)
+  if (enemyHp > 0 && enemyStatuses.length > 0) {
+    let dotTotal = 0;
+    for (const st of enemyStatuses) {
+      if (st.id === 'bleed' || st.id === 'burn') {
+        dotTotal += st.potency;
+      }
+    }
+    if (dotTotal > 0) {
+      enemyHp = Math.max(0, enemyHp - dotTotal);
+      damageDealt += dotTotal;
+      feedback += ` | تأثيرات الحالة ألحقت -${dotTotal} ضرراً.`;
+    }
+  }
+
+  // Update Break / Stagger Gauge
+  let justBroke = false;
+  if (enemyHp > 0 && brokenTurns === 0 && breakDmgDealt > 0) {
+    breakCurrent = Math.max(0, breakCurrent - breakDmgDealt);
+    if (breakCurrent === 0) {
+      brokenTurns = 2;
+      justBroke = true;
+      popText = 'كسر الدرع!';
+      popTone = 'break';
+      feedback += ' | تم كسر درع الخصم! يتضاعف الضرر ويتوقف هجومه لدورين.';
     }
   }
 
@@ -1168,10 +1411,36 @@ export function executeCombatTurn(
       ? nextState.defeatedBosses
       : [...nextState.defeatedBosses, template.id];
 
+    // Prepare Shadow Extraction ("Arise!") if boss shadow isn't extracted yet
+    const shadowTpl = SHADOW_TEMPLATES[template.id];
+    const alreadyHasShadow = nextState.shadows.some((s) => s.bossId === template.id);
+    const pendingShadowExtract: PendingShadowExtract | null =
+      shadowTpl && !alreadyHasShadow
+        ? {
+            bossId: template.id,
+            name: template.name,
+            rank: template.rank,
+            shadowName: shadowTpl.name,
+            shadowTitle: shadowTpl.title,
+            accentHex: shadowTpl.accentHex,
+          }
+        : null;
+
+    // Advance matching active bounty quests
+    let questsAfterVictory = nextState.quests;
+    for (const q of questsAfterVictory) {
+      if (q.category === 'bounty' && q.status === 'active' && q.bossId === template.id) {
+        nextState = { ...nextState, quests: questsAfterVictory };
+        nextState = advanceQuestObjective(nextState, q.id, q.objectives[0]?.id, 1);
+        questsAfterVictory = nextState.quests;
+      }
+    }
+
     nextState = {
       ...nextState,
       combat: null,
       defeatedBosses,
+      pendingShadowExtract,
       player: {
         ...nextState.player,
         hp: playerHp,
@@ -1196,6 +1465,7 @@ export function executeCombatTurn(
       nextState = unlockSkill(nextState, template.skillUnlockId);
     }
     nextState = grantXpAndHandleLevelUp(nextState, template.xpReward);
+    nextState = syncUnlockedTitles(nextState);
 
     if (isExploreVictory) {
       const exploreMeta = REGION_EXPLORATION[nextState.currentRegionId];
@@ -1205,7 +1475,9 @@ export function executeCombatTurn(
       nextState = pushToast(
         nextState,
         'سقوط زعيم المنطقة!',
-        `أسقطت ${template.name} وحصلت على +${shardReward} شظايا و+10 سمعة فصيل.`,
+        pendingShadowExtract
+          ? `أسقطت ${template.name}! يمكنك الآن استخلاص ظله.`
+          : `أسقطت ${template.name} وحصلت على +${shardReward} شظايا و+10 سمعة فصيل.`,
         'gold'
       );
       return nextState;
@@ -1214,11 +1486,12 @@ export function executeCombatTurn(
     nextState = pushToast(
       nextState,
       'انتصار قتالي!',
-      `أسقطت ${template.name} وحصلت على +${template.statPointReward} نقاط و+${shardReward} شظايا.`,
+      pendingShadowExtract
+        ? `أسقطت ${template.name}! جرّب استخلاص ظله الآن.`
+        : `أسقطت ${template.name} وحصلت على +${template.statPointReward} نقاط و+${shardReward} شظايا.`,
       'gold'
     );
 
-    // Move to victory story node
     const victoryNode = STORY_NODES[combat.victoryNodeId];
     if (victoryNode) {
       nextState = {
@@ -1246,9 +1519,22 @@ export function executeCombatTurn(
     feedback += ' | المرحلة الثانية: اشتعلت نوافذ الوكيل الرمادي بغضب!';
   }
 
-  // Enemy turn execution based on telegraphed intent
+  // Enemy turn skipped if Broken or Stunned!
+  const isStunned = enemyStatuses.some((s) => s.id === 'stun' && s.turns > 0);
+  const isFrosted = enemyStatuses.some((s) => s.id === 'frost' && s.turns > 0);
   const intent = combat.currentIntent;
-  if (intent.type === 'guard') {
+
+  if (brokenTurns > 0) {
+    if (!justBroke) {
+      brokenTurns -= 1;
+      feedback += ` | ${template.name} مكسور الدرع ولا يستطيع الهجوم!`;
+    }
+    if (brokenTurns === 0 && !justBroke) {
+      breakCurrent = breakMax;
+    }
+  } else if (isStunned) {
+    feedback += ` | ${template.name} مصعوق وأضاع دوره!`;
+  } else if (intent.type === 'guard') {
     feedback += ` | ${template.name} تحصّن ورفع دفاعه مؤقتاً.`;
   } else {
     const dodged = !guarding && randomFactor * 100 < derived.evasion * 0.55;
@@ -1259,8 +1545,9 @@ export function executeCombatTurn(
         template.id === 'throne_warden' && state.inventory.some((i) => i.id === 'crown_shard')
           ? 0.85
           : 1;
+      const frostMult = isFrosted ? 0.82 : 1;
       const willReduce = (hasIronWill ? 0.86 : 1) * (hasBastion ? 0.85 : 1);
-      const rawEnemy = intent.damage * (bossPhaseTwo ? 1.15 : 1) * shardWeaken * willReduce;
+      const rawEnemy = intent.damage * (bossPhaseTwo ? 1.15 : 1) * shardWeaken * willReduce * frostMult;
       const mitigated = Math.max(4, Math.round(rawEnemy - derived.defense * 0.55));
       const finalEnemyDmg = guarding ? Math.max(2, Math.round(mitigated * 0.45)) : mitigated;
       playerHp = Math.max(0, playerHp - finalEnemyDmg);
@@ -1274,6 +1561,11 @@ export function executeCombatTurn(
       }
     }
   }
+
+  // Decay enemy statuses after round
+  enemyStatuses = enemyStatuses
+    .map((s) => ({ ...s, turns: s.turns - 1 }))
+    .filter((s) => s.turns > 0);
 
   if (playerHp <= 0) {
     const defeatedState: GameState = {
@@ -1290,7 +1582,7 @@ export function executeCombatTurn(
         nextState,
         'gameover',
         'سقوط الصياد',
-        `تغلب عليك ${template.name} داخل الصدع. طوّر إحصائياتك وجرّب استراتيجية أخرى.`
+        `تغلب عليك ${template.name} داخل الصدع. طوّر إحصائياتك ورفاقك وجرّب استراتيجية أخرى.`
       ),
     };
     return pushLog(defeatedState, 'combat', `سقطت أمام ${template.name}. انتهت الرحلة.`, 'danger');
@@ -1316,6 +1608,13 @@ export function executeCombatTurn(
       currentIntent: nextIntent,
       guarding,
       inspected,
+      breakMax,
+      breakCurrent,
+      brokenTurns,
+      enemyStatuses,
+      comboCharge,
+      companionAssistNote,
+      shadowAssistNote,
       lastFeedback: feedback,
       floatingPop: { id: nextState.nextId, text: popText, tone: popTone },
       enemyFlash,
@@ -1399,10 +1698,40 @@ export function checkSystemCipherSequence(entered: readonly string[]): 'progress
   return entered.length === SYSTEM_CIPHER_SOLUTION.length ? 'solved' : 'progress';
 }
 
+export function getPuzzleMetaById(puzzleId: PuzzleId) {
+  if (puzzleId === 'market_weights' || puzzleId === 'frost_constellation' || puzzleId === 'harbor_compass') {
+    return EXTRA_PUZZLES[puzzleId];
+  }
+  return PUZZLE_CATALOG[puzzleId];
+}
+
+export function checkMarketWeightsSolution(weights: readonly number[]): boolean {
+  return weights.length > 0 && weights.reduce((a, b) => a + b, 0) === 18;
+}
+
+export function checkFrostConstellationSequence(entered: readonly string[]): 'progress' | 'solved' | 'wrong' {
+  for (let i = 0; i < entered.length; i++) {
+    if (entered[i] !== FROST_CONSTELLATION_SOLUTION[i]) return 'wrong';
+  }
+  return entered.length === FROST_CONSTELLATION_SOLUTION.length ? 'solved' : 'progress';
+}
+
+export function checkHarborCompassSolution(dials: readonly string[]): boolean {
+  return (
+    dials.length === 3 &&
+    dials[0] === HARBOR_COMPASS_SOLUTION[0] &&
+    dials[1] === HARBOR_COMPASS_SOLUTION[1] &&
+    dials[2] === HARBOR_COMPASS_SOLUTION[2]
+  );
+}
+
 export function claimPuzzleReward(state: GameState, puzzleId: PuzzleId): GameState {
   if (state.solvedPuzzles.includes(puzzleId)) return state;
-  const meta = PUZZLE_CATALOG[puzzleId];
+  const meta = getPuzzleMetaById(puzzleId);
   if (!meta) return state;
+
+  const bonusShards =
+    puzzleId === 'harbor_compass' ? 7 : puzzleId === 'frost_constellation' ? 6 : puzzleId === 'market_weights' ? 5 : 4;
 
   let nextState: GameState = {
     ...state,
@@ -1410,6 +1739,7 @@ export function claimPuzzleReward(state: GameState, puzzleId: PuzzleId): GameSta
     player: {
       ...state.player,
       gold: state.player.gold + meta.reward.gold,
+      shards: (state.player.shards ?? 0) + bonusShards,
       unspentPoints: state.player.unspentPoints + (meta.reward.statPoints ?? 0),
       title: meta.reward.title ?? state.player.title,
       stats: meta.reward.statBonus
@@ -1432,6 +1762,7 @@ export function claimPuzzleReward(state: GameState, puzzleId: PuzzleId): GameSta
     nextState = unlockSkill(nextState, meta.reward.skillId);
   }
   nextState = grantXpAndHandleLevelUp(nextState, meta.reward.xp);
+  nextState = syncUnlockedTitles(nextState);
 
   if (puzzleId === 'system_cipher') {
     nextState = unlockQuest(nextState, 'q_hidden_observer');
@@ -1440,14 +1771,66 @@ export function claimPuzzleReward(state: GameState, puzzleId: PuzzleId): GameSta
   if (puzzleId === 'temple_seal') {
     nextState = advanceQuestObjective(nextState, 'q_main_temple', 'obj_law', 1);
   }
+  if (puzzleId === 'market_weights') {
+    nextState = adjustFactionReputation(nextState, 'market', 10);
+  }
+  if (puzzleId === 'frost_constellation') {
+    nextState = adjustFactionReputation(nextState, 'academy', 10);
+  }
+  if (puzzleId === 'harbor_compass') {
+    nextState = adjustFactionReputation(nextState, 'wardens', 12);
+  }
 
   nextState = pushLog(
     nextState,
     'system',
-    `حللت لغز «${meta.title}» (+${meta.reward.xp} خبرة · +${meta.reward.gold} ذهب).`,
+    `حللت لغز «${meta.title}» (+${meta.reward.xp} خبرة · +${meta.reward.gold} ذهب · +${bonusShards} شظايا).`,
     'gold'
   );
-  nextState = pushToast(nextState, 'تم حل اللغز!', meta.title, 'gold');
+  nextState = pushToast(nextState, 'تم حل اللغز!', `${meta.title} (+${bonusShards} شظايا)`, 'gold');
+  return nextState;
+}
+
+export function spawnAiQuest(state: GameState, spec: SpawnedQuestSpec): GameState {
+  const cleanedTitle = spec.title.trim().slice(0, 64);
+  if (!cleanedTitle) return state;
+  if (state.quests.some((q) => q.title === cleanedTitle && q.status === 'active')) {
+    return state;
+  }
+  const id = `q_ai_${state.nextId}`;
+  const quest: Quest = {
+    id,
+    category: 'bounty',
+    rank: spec.rank || 'D',
+    title: cleanedTitle,
+    summary: spec.summary.trim().slice(0, 180) || 'عقد مولّد من أحداث العالم الحية.',
+    status: 'active',
+    isAiGenerated: true,
+    objectives: [
+      {
+        id: `${id}_obj`,
+        label: spec.objectiveLabel.trim().slice(0, 80) || 'إنجاز المهمة الميدانية',
+        current: 0,
+        target: Math.max(1, Math.min(3, Math.round(spec.target || 1))),
+        actionLabel: 'تنفيذ',
+      },
+    ],
+    reward: {
+      xp: Math.max(40, Math.min(240, Math.round(spec.xp || 90))),
+      gold: Math.max(30, Math.min(260, Math.round(spec.gold || 85))),
+      shards: Math.max(2, Math.min(12, Math.round(spec.shards || 4))),
+      factionId: spec.factionId || 'guild',
+      factionRep: 8,
+    },
+  };
+
+  let nextState: GameState = {
+    ...state,
+    nextId: state.nextId + 1,
+    quests: [quest, ...state.quests],
+  };
+  nextState = pushLog(nextState, 'quest', `تولّد عقد جديد من الأحداث: «${quest.title}».`, 'gold');
+  nextState = pushToast(nextState, 'مهمة مولّدة من القصة!', quest.title, 'gold');
   return nextState;
 }
 
@@ -1456,11 +1839,13 @@ export function applyAiStoryTurn(
   playerAction: string,
   rawTurn: AiStoryTurn
 ): GameState {
+  const safeShards = Math.max(0, Math.min(8, Math.round(rawTurn.shardsDelta || 0)));
   const safeTurn: AiStoryTurn = {
     ...rawTurn,
     playerAction,
     xpDelta: Math.max(0, Math.min(120, Math.round(rawTurn.xpDelta || 0))),
     goldDelta: Math.max(-40, Math.min(140, Math.round(rawTurn.goldDelta || 0))),
+    shardsDelta: safeShards,
     hpDelta: Math.max(-28, Math.min(35, Math.round(rawTurn.hpDelta || 0))),
     mpDelta: Math.max(-20, Math.min(30, Math.round(rawTurn.mpDelta || 0))),
     affinityDelta: Math.max(-15, Math.min(20, Math.round(rawTurn.affinityDelta || 0))),
@@ -1473,6 +1858,7 @@ export function applyAiStoryTurn(
     player: {
       ...state.player,
       decisionsCount: state.player.decisionsCount + 1,
+      shards: (state.player.shards ?? 0) + safeShards,
     },
   };
 
@@ -1488,10 +1874,17 @@ export function applyAiStoryTurn(
   };
 
   nextState = applyEffect(nextState, effect);
+  if (safeTurn.factionId && safeTurn.factionDelta) {
+    nextState = adjustFactionReputation(nextState, safeTurn.factionId, safeTurn.factionDelta);
+  }
+  if (safeTurn.spawnQuest) {
+    nextState = spawnAiQuest(nextState, safeTurn.spawnQuest);
+  }
+  nextState = syncUnlockedTitles(nextState);
   nextState = pushLog(
     nextState,
     'story',
-    `مشهد ذكي (${safeTurn.title}): اخترت «${playerAction}»`,
+    `مشهد ذكي (${safeTurn.title}): اخترت «${playerAction}»${safeShards > 0 ? ` (+${safeShards} شظايا)` : ''}`,
     'gold'
   );
 
@@ -1861,6 +2254,7 @@ export function applyNpcChatReply(
     },
   ].slice(-24);
 
+  const safeShards = Math.max(0, Math.min(8, Math.round(rawReply.shardsDelta || 0)));
   let nextState: GameState = {
     ...state,
     nextId: nextId + 2,
@@ -1883,12 +2277,20 @@ export function applyNpcChatReply(
     player: {
       ...state.player,
       gold: state.player.gold + safeGold,
+      shards: (state.player.shards ?? 0) + safeShards,
     },
   };
 
   if (safeXp > 0) {
     nextState = grantXpAndHandleLevelUp(nextState, safeXp);
   }
+  if (rawReply.factionId && rawReply.factionDelta) {
+    nextState = adjustFactionReputation(nextState, rawReply.factionId, rawReply.factionDelta);
+  }
+  if (rawReply.spawnQuest) {
+    nextState = spawnAiQuest(nextState, rawReply.spawnQuest);
+  }
+  nextState = syncUnlockedTitles(nextState);
   if (rawReply.hint) {
     nextState = {
       ...nextState,
@@ -1910,7 +2312,7 @@ export function applyNpcChatReply(
   return pushLog(
     nextState,
     'story',
-    `حوار مباشر مع ${npc.name}${safeAffinityDelta !== 0 ? ` (${safeAffinityDelta > 0 ? `+${safeAffinityDelta}` : safeAffinityDelta} مودة)` : ''}.`,
+    `حوار مباشر مع ${npc.name}${safeAffinityDelta !== 0 ? ` (${safeAffinityDelta > 0 ? `+${safeAffinityDelta}` : safeAffinityDelta} مودة)` : ''}${safeShards > 0 ? ` (+${safeShards} شظايا)` : ''}.`,
     safeAffinityDelta >= 0 ? 'success' : 'danger'
   );
 }
@@ -1947,8 +2349,274 @@ export interface CloudSaveSnapshot {
   flags?: string[];
   claimedLoyaltyIds?: string[];
   defeatedBosses?: string[];
+  activeCompanionIds?: string[];
+  shadowIds?: string[];
+  unlockedTitleIds?: string[];
+  equippedTitleId?: string;
+  bountiesCompleted?: number;
   affinities?: Record<string, number>;
   questStatuses?: Record<string, string>;
+}
+
+// === Companions, Shadow Army, Equippable Titles & Bounties ===
+
+export function toggleRecruitCompanion(state: GameState, characterId: CharacterId): GameState {
+  const def = COMPANION_BY_ID[characterId];
+  const npc = state.characters.find((c) => c.id === characterId);
+  if (!def || !npc) return state;
+
+  if (state.activeCompanionIds.includes(characterId)) {
+    const nextList = state.activeCompanionIds.filter((id) => id !== characterId);
+    const nextState = { ...state, activeCompanionIds: nextList };
+    return pushLog(nextState, 'system', `تم فصل ${npc.name} عن فريق القتال.`, 'info');
+  }
+
+  if (npc.affinity < def.affinityRequired) {
+    return pushToast(
+      state,
+      'مودة غير كافية للتجنيد',
+      `ارفع مودة ${npc.name} إلى ${def.affinityRequired}% أولاً.`,
+      'danger'
+    );
+  }
+
+  if (state.activeCompanionIds.length >= 2) {
+    return pushToast(
+      state,
+      'اكتمل فريق القتال',
+      'يمكن اصطحاب رفيقين فقط في نفس الوقت. افصل رفيقاً أولاً.',
+      'danger'
+    );
+  }
+
+  let nextState: GameState = {
+    ...state,
+    activeCompanionIds: [...state.activeCompanionIds, characterId],
+  };
+  nextState = syncUnlockedTitles(nextState);
+  nextState = pushLog(nextState, 'story', `انضمّ ${npc.name} إلى فريق القتال (${def.comboName}).`, 'gold');
+  nextState = pushToast(nextState, 'انضمام رفيق!', `${npc.name} يقاتل بجانبك الآن.`, 'success');
+  return nextState;
+}
+
+export function extractShadowFromBoss(
+  state: GameState,
+  bossId: string,
+  rng: () => number = Math.random
+): GameState {
+  const template = SHADOW_TEMPLATES[bossId];
+  if (!template) return state;
+  if (state.shadows.some((s) => s.bossId === bossId)) {
+    return { ...state, pendingShadowExtract: null };
+  }
+
+  const shardCost = 2;
+  if ((state.player.shards ?? 0) < shardCost) {
+    return pushToast(
+      state,
+      'شظايا غير كافية',
+      `يتطلب استخلاص الظل ${shardCost} شظايا صدع.`,
+      'danger'
+    );
+  }
+
+  const chance = Math.min(96, 68 + state.player.stats.wil * 1.5 + state.player.stats.int);
+  const success = rng() * 100 < chance;
+
+  if (!success) {
+    const failedState: GameState = {
+      ...state,
+      player: { ...state.player, shards: (state.player.shards ?? 0) - shardCost },
+    };
+    return pushToast(
+      failedState,
+      'تبدّد الصدى!',
+      'أفلت الظل في المرة الأولى. حاول مجدداً بـ 2 شظايا.',
+      'danger'
+    );
+  }
+
+  const activeCount = state.shadows.filter((s) => s.active).length;
+  const newShadow: ShadowSoldier = {
+    ...template,
+    level: 1,
+    active: activeCount < 3,
+  };
+
+  let nextState: GameState = {
+    ...state,
+    pendingShadowExtract: null,
+    shadows: [...state.shadows, newShadow],
+    player: { ...state.player, shards: (state.player.shards ?? 0) - shardCost },
+  };
+  nextState = syncUnlockedTitles(nextState);
+  nextState = pushLog(nextState, 'system', `استيقظ الظل: «${newShadow.name}» (${newShadow.title})!`, 'gold');
+  nextState = pushToast(nextState, 'انهض! استخلاص ناجح', `انضمّ «${newShadow.name}» إلى جيش ظلالك.`, 'gold');
+  return nextState;
+}
+
+export function dismissShadowExtractPrompt(state: GameState): GameState {
+  return { ...state, pendingShadowExtract: null };
+}
+
+export function toggleShadowActive(state: GameState, shadowId: string): GameState {
+  const target = state.shadows.find((s) => s.id === shadowId);
+  if (!target) return state;
+
+  if (target.active) {
+    return {
+      ...state,
+      shadows: state.shadows.map((s) => (s.id === shadowId ? { ...s, active: false } : s)),
+    };
+  }
+
+  const activeCount = state.shadows.filter((s) => s.active).length;
+  if (activeCount >= 3) {
+    return pushToast(
+      state,
+      'الحد الأقصى للظلال',
+      'يمكن تفعيل 3 جنود ظل معاً في المعركة. ألغِ تفعيل أحدهم أولاً.',
+      'danger'
+    );
+  }
+
+  return {
+    ...state,
+    shadows: state.shadows.map((s) => (s.id === shadowId ? { ...s, active: true } : s)),
+  };
+}
+
+export function upgradeShadowLevel(state: GameState, shadowId: string): GameState {
+  const sh = state.shadows.find((s) => s.id === shadowId);
+  if (!sh || sh.level >= 5) return state;
+  const shardCost = 2 + sh.level * 2;
+  const goldCost = 35 + sh.level * 25;
+  if ((state.player.shards ?? 0) < shardCost || state.player.gold < goldCost) {
+    return pushToast(
+      state,
+      'موارد غير كافية',
+      `يتطلب تطوير الظل ${goldCost} ذهب و${shardCost} شظايا.`,
+      'danger'
+    );
+  }
+  const nextLv = sh.level + 1;
+  let nextState: GameState = {
+    ...state,
+    shadows: state.shadows.map((s) => (s.id === shadowId ? { ...s, level: nextLv } : s)),
+    player: {
+      ...state.player,
+      gold: state.player.gold - goldCost,
+      shards: (state.player.shards ?? 0) - shardCost,
+    },
+  };
+  nextState = pushLog(nextState, 'system', `ارتقى الظل «${sh.name}» إلى Lv.${nextLv}!`, 'gold');
+  nextState = pushToast(nextState, `ترقية ظل · Lv.${nextLv}`, sh.name, 'gold');
+  return nextState;
+}
+
+export function syncUnlockedTitles(state: GameState): GameState {
+  const unlocked = new Set(state.unlockedTitleIds.length > 0 ? state.unlockedTitleIds : ['candidate']);
+  const highFactions = Object.values(state.factions).filter((v) => v >= 35).length;
+
+  const conditions: Record<string, boolean> = {
+    candidate: true,
+    first_blood: state.player.combatsWon >= 1 || state.defeatedBosses.length >= 1,
+    shadow_monarch: state.shadows.length >= 1,
+    bond_maker: state.activeCompanionIds.length >= 1,
+    riddle_master: state.solvedPuzzles.length >= 2,
+    bounty_hunter: state.bountiesCompleted >= 1,
+    awakened_ace: state.player.hunterClassId !== 'none',
+    boss_slayer: state.defeatedBosses.length >= 3,
+    faction_pillar: highFactions >= 2,
+    shadow_legion: state.shadows.length >= 3,
+  };
+
+  const newlyUnlocked: string[] = [];
+  for (const t of TITLE_CATALOG) {
+    if (conditions[t.id] && !unlocked.has(t.id)) {
+      unlocked.add(t.id);
+      newlyUnlocked.push(t.name);
+    }
+  }
+
+  if (newlyUnlocked.length === 0) return state;
+  let nextState: GameState = {
+    ...state,
+    unlockedTitleIds: Array.from(unlocked),
+  };
+  for (const name of newlyUnlocked) {
+    nextState = pushLog(nextState, 'system', `تم فتح لقب جديد: «${name}»!`, 'gold');
+    nextState = pushToast(nextState, 'وسام ولقب جديد!', `يمكنك تجهيز لقب «${name}» في نافذة الحالة.`, 'gold');
+  }
+  return nextState;
+}
+
+export function equipTitle(state: GameState, titleId: string): GameState {
+  if (!state.unlockedTitleIds.includes(titleId)) return state;
+  const def = TITLE_CATALOG.find((t) => t.id === titleId);
+  if (!def) return state;
+  return pushLog(
+    {
+      ...state,
+      equippedTitleId: titleId,
+      player: { ...state.player, title: def.name },
+    },
+    'system',
+    `تم تجهيز اللقب القتالي: «${def.name}».`,
+    'gold'
+  );
+}
+
+export function generateBountyContract(
+  state: GameState,
+  rng: () => number = Math.random
+): GameState {
+  const activeBounties = state.quests.filter((q) => q.category === 'bounty' && q.status === 'active');
+  if (activeBounties.length >= 3) {
+    return pushToast(
+      state,
+      'الحد الأقصى للعقود',
+      'أنهِ أحد العقود النشطة أولاً قبل استلام عقد جديد.',
+      'danger'
+    );
+  }
+  const tpl = BOUNTY_TEMPLATES[Math.floor(rng() * BOUNTY_TEMPLATES.length) % BOUNTY_TEMPLATES.length];
+  const id = `${tpl.idPrefix}_${state.nextId}`;
+  const quest: Quest = {
+    id,
+    category: 'bounty',
+    rank: tpl.rank,
+    title: tpl.title,
+    summary: tpl.summary,
+    status: 'active',
+    repeatable: true,
+    regionId: tpl.regionId,
+    bossId: tpl.bossId,
+    objectives: [
+      {
+        id: `${id}_obj`,
+        label: tpl.objectiveLabel,
+        current: 0,
+        target: tpl.target,
+        actionLabel: tpl.actionLabel ?? 'تنفيذ',
+      },
+    ],
+    reward: {
+      xp: tpl.xp,
+      gold: tpl.gold,
+      shards: tpl.shards,
+      factionId: tpl.factionId,
+      factionRep: tpl.factionRep,
+    },
+  };
+  let nextState: GameState = {
+    ...state,
+    nextId: state.nextId + 1,
+    quests: [quest, ...state.quests],
+  };
+  nextState = pushLog(nextState, 'quest', `عقد صيد جديد متاح: «${quest.title}» (+${tpl.shards} شظايا).`, 'gold');
+  nextState = pushToast(nextState, 'عقد صيد جديد', quest.title, 'info');
+  return nextState;
 }
 
 export function adjustFactionReputation(
@@ -2362,6 +3030,28 @@ export function hydrateStateFromCloudSave(
     return q;
   });
 
+  const hydratedShadows: ShadowSoldier[] = Array.isArray(save.shadowIds)
+    ? save.shadowIds
+        .map((bossId, idx) => {
+          const tpl = SHADOW_TEMPLATES[bossId];
+          if (!tpl) return null;
+          return { ...tpl, level: 1, active: idx < 3 } as ShadowSoldier;
+        })
+        .filter((x): x is ShadowSoldier => Boolean(x))
+    : base.shadows;
+
+  const validCompanionIds = Array.isArray(save.activeCompanionIds)
+    ? (save.activeCompanionIds.filter((id): id is CharacterId => Boolean(COMPANION_BY_ID[id as CharacterId])).slice(0, 2))
+    : base.activeCompanionIds;
+
+  const validTitles = Array.isArray(save.unlockedTitleIds) && save.unlockedTitleIds.length > 0
+    ? save.unlockedTitleIds
+    : base.unlockedTitleIds;
+  const equippedTitleId =
+    save.equippedTitleId && validTitles.includes(save.equippedTitleId)
+      ? save.equippedTitleId
+      : base.equippedTitleId;
+
   const hydrated: GameState = {
     ...base,
     phase: 'playing',
@@ -2378,8 +3068,21 @@ export function hydrateStateFromCloudSave(
     },
     claimedLoyaltyIds: Array.isArray(save.claimedLoyaltyIds) ? save.claimedLoyaltyIds : base.claimedLoyaltyIds,
     defeatedBosses: Array.isArray(save.defeatedBosses) ? save.defeatedBosses : base.defeatedBosses,
+    activeCompanionIds: validCompanionIds,
+    shadows: hydratedShadows,
+    pendingShadowExtract: null,
+    unlockedTitleIds: validTitles,
+    equippedTitleId,
+    bountiesCompleted: typeof save.bountiesCompleted === 'number' ? save.bountiesCompleted : base.bountiesCompleted,
     solvedPuzzles: Array.isArray(save.solvedPuzzles)
-      ? (save.solvedPuzzles.filter((p): p is PuzzleId => p === 'temple_seal' || p === 'system_cipher'))
+      ? (save.solvedPuzzles.filter(
+          (p): p is PuzzleId =>
+            p === 'temple_seal' ||
+            p === 'system_cipher' ||
+            p === 'market_weights' ||
+            p === 'frost_constellation' ||
+            p === 'harbor_compass'
+        ))
       : base.solvedPuzzles,
     characters,
     quests,
@@ -2407,7 +3110,7 @@ export function hydrateStateFromCloudSave(
     },
   };
 
-  return syncUnlockedRegionsByLevel(hydrated);
+  return syncUnlockedTitles(syncUnlockedRegionsByLevel(hydrated));
 }
 
 export function serializeGameState(state: GameState): string {
@@ -2506,6 +3209,18 @@ export function parseGameState(raw: string | null): GameState | null {
           : { guild: 18, market: 18, academy: 15, wardens: 15 },
       claimedLoyaltyIds: Array.isArray(parsed.claimedLoyaltyIds) ? parsed.claimedLoyaltyIds : [],
       defeatedBosses: Array.isArray(parsed.defeatedBosses) ? parsed.defeatedBosses : [],
+      activeCompanionIds: Array.isArray(parsed.activeCompanionIds) ? parsed.activeCompanionIds.slice(0, 2) : [],
+      shadows: Array.isArray(parsed.shadows) ? parsed.shadows : [],
+      pendingShadowExtract: parsed.pendingShadowExtract ?? null,
+      unlockedTitleIds:
+        Array.isArray(parsed.unlockedTitleIds) && parsed.unlockedTitleIds.length > 0
+          ? parsed.unlockedTitleIds
+          : ['candidate'],
+      equippedTitleId:
+        typeof parsed.equippedTitleId === 'string' && parsed.equippedTitleId
+          ? parsed.equippedTitleId
+          : 'candidate',
+      bountiesCompleted: typeof parsed.bountiesCompleted === 'number' ? parsed.bountiesCompleted : 0,
       npcChats: parsed.npcChats && typeof parsed.npcChats === 'object' ? parsed.npcChats : {},
       npcTalkedCount: typeof parsed.npcTalkedCount === 'number' ? parsed.npcTalkedCount : 0,
       solvedPuzzles: Array.isArray(parsed.solvedPuzzles) ? parsed.solvedPuzzles : [],

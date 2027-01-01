@@ -42,6 +42,7 @@ import {
   applyDiscount,
   computeFactionDiscountPct,
 } from '../game/economyData';
+import { COMPANION_BY_ID, EXTRA_PUZZLES } from '../game/expansionData';
 import {
   formatWorldClock,
   getItemSellPrice,
@@ -77,6 +78,7 @@ interface WorldCharactersPanelProps {
   inventory: InventoryItem[];
   claimedLoyaltyIds: string[];
   defeatedBosses: string[];
+  activeCompanionIds: CharacterId[];
   onTravelRegion: (regionId: string) => void;
   onExploreRegion: () => void;
   onChallengeBoss: (regionId: string) => void;
@@ -84,6 +86,7 @@ interface WorldCharactersPanelProps {
   onClaimEvent: (eventId: number) => void;
   onQuickGreetNpc: (characterId: CharacterId) => void;
   onOpenNpcChat: (characterId: CharacterId) => void;
+  onToggleCompanion: (characterId: CharacterId) => void;
   onClaimLoyalty: (characterId: CharacterId) => void;
   onPurchaseListing: (listingId: string) => void;
   onUpgradeEquipment: (itemId: string) => void;
@@ -186,6 +189,7 @@ export function WorldCharactersPanel({
   inventory,
   claimedLoyaltyIds,
   defeatedBosses,
+  activeCompanionIds,
   onTravelRegion,
   onExploreRegion,
   onChallengeBoss,
@@ -193,6 +197,7 @@ export function WorldCharactersPanel({
   onClaimEvent,
   onQuickGreetNpc,
   onOpenNpcChat,
+  onToggleCompanion,
   onClaimLoyalty,
   onPurchaseListing,
   onUpgradeEquipment,
@@ -211,7 +216,10 @@ export function WorldCharactersPanel({
     regions.find((r) => r.id === currentRegionId) ??
     regions[0];
   const selectedExploreDef = selectedRegion ? REGION_EXPLORATION[selectedRegion.id] : undefined;
-  const puzzleEntries = Object.values(PUZZLE_CATALOG);
+  const puzzleEntries = [
+    ...Object.values(PUZZLE_CATALOG),
+    ...Object.values(EXTRA_PUZZLES),
+  ];
   const timeOfDay = getTimeOfDay(worldHour);
   const weatherMeta = WORLD_WEATHER_META[worldWeather];
   const claimableEventsCount = worldEvents.filter(
@@ -901,7 +909,38 @@ export function WorldCharactersPanel({
                       ) : null}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {COMPANION_BY_ID[char.id] ? (() => {
+                        const comp = COMPANION_BY_ID[char.id]!;
+                        const isRecruited = activeCompanionIds.includes(char.id);
+                        const canRecruit = isRecruited || (char.affinity >= comp.affinityRequired && activeCompanionIds.length < 2);
+                        return (
+                          <button
+                            type="button"
+                            disabled={!canRecruit}
+                            onClick={() => onToggleCompanion(char.id)}
+                            title={
+                              isRecruited
+                                ? `فصل من الفريق (${comp.comboName})`
+                                : `يتطلب مودة ${comp.affinityRequired}% · الضربة المدمجة: ${comp.comboName}`
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 text-[10.5px] rounded-[2px] border transition-colors ${
+                              isRecruited
+                                ? 'bg-[#11333B] border-[#3CD19F]/60 text-[#8AF0CB]'
+                                : canRecruit
+                                ? 'bg-[#162847] hover:bg-[#1F3A68] border-[#66B4FF]/45 text-[#DCEBFF]'
+                                : 'bg-[#091224] border-white/10 text-[#667B96] cursor-not-allowed'
+                            }`}
+                          >
+                            <Users className="w-3 h-3" />
+                            <span>
+                              {isRecruited
+                                ? 'في فريقك (فصل)'
+                                : `تجنيد (${comp.affinityRequired}%)`}
+                            </span>
+                          </button>
+                        );
+                      })() : null}
                       <button
                         type="button"
                         onClick={() => onQuickGreetNpc(char.id)}

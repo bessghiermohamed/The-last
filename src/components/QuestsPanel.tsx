@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Check, Lock, Sparkles } from 'lucide-react';
+import { Check, Lock, PlusCircle, Sparkles } from 'lucide-react';
+import { FACTION_META } from '../game/economyData';
 import { filterQuestsByCategory } from '../game/engine';
 import { QUEST_CATEGORY_LABELS } from '../game/storyData';
 import type { Quest, QuestCategory } from '../game/types';
@@ -8,11 +9,13 @@ interface QuestsPanelProps {
   quests: Quest[];
   onAdvanceObjective: (questId: string, objectiveId: string) => void;
   onClaimReward: (questId: string) => void;
+  onGenerateBounty: () => void;
 }
 
 const FILTER_TABS: Array<QuestCategory | 'all'> = [
   'all',
   'main',
+  'bounty',
   'daily',
   'side',
   'hidden',
@@ -23,11 +26,13 @@ export function QuestsPanel({
   quests,
   onAdvanceObjective,
   onClaimReward,
+  onGenerateBounty,
 }: QuestsPanelProps) {
   const [filter, setFilter] = useState<QuestCategory | 'all'>('all');
 
   const visibleQuests = filterQuestsByCategory(quests, filter);
   const readyCount = quests.filter((q) => q.status === 'completed').length;
+  const activeBountyCount = quests.filter((q) => q.category === 'bounty' && q.status === 'active').length;
 
   return (
     <div className="p-4 space-y-3.5">
@@ -35,7 +40,7 @@ export function QuestsPanel({
       <div
         role="tablist"
         aria-label="تقسيم المهام حسب النوع"
-        className="grid grid-cols-3 gap-1 p-1 bg-[#060E1F] border border-[#5CA8F8]/20 rounded-sm"
+        className="flex flex-wrap gap-1 p-1 bg-[#060E1F] border border-[#5CA8F8]/20 rounded-sm"
       >
         {FILTER_TABS.map((tab) => {
           const active = filter === tab;
@@ -50,7 +55,7 @@ export function QuestsPanel({
               role="tab"
               aria-selected={active}
               onClick={() => setFilter(tab)}
-              className={`px-2 py-1.5 text-[11px] font-medium rounded-[2px] transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+              className={`flex-1 min-w-[68px] px-2 py-1.5 text-[11px] font-medium rounded-[2px] transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
                 active
                   ? tab === 'penalty'
                     ? 'bg-[#6F2028] text-white'
@@ -72,6 +77,22 @@ export function QuestsPanel({
           <Sparkles className="w-3.5 h-3.5 shrink-0" />
           <span>لديك {readyCount} مهمة مكتملة جاهزة لاستلام المكافأة.</span>
         </div>
+      ) : null}
+
+      {(filter === 'bounty' || filter === 'all') ? (
+        <button
+          type="button"
+          onClick={onGenerateBounty}
+          disabled={activeBountyCount >= 3}
+          className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-[#132E59] hover:bg-[#1D4480] disabled:opacity-45 disabled:cursor-not-allowed border border-[#67B5FF]/45 text-xs font-medium text-[#EAF4FF] rounded-sm transition-colors"
+        >
+          <PlusCircle className="w-3.5 h-3.5 text-[#E5B85C]" />
+          <span>
+            {activeBountyCount >= 3
+              ? 'لديك الحد الأقصى من عقود الصيد النشطة (3)'
+              : 'توليد عقد صيد جديد'}
+          </span>
+        </button>
       ) : null}
 
       {/* Quest Cards */}
@@ -126,6 +147,7 @@ export function QuestsPanel({
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className={categoryTone}>
                     {QUEST_CATEGORY_LABELS[quest.category]} · الرتبة {quest.rank}
+                    {quest.isAiGenerated ? ' · مولّدة من القصة' : ''}
                   </span>
                   <span
                     className={
@@ -206,9 +228,31 @@ export function QuestsPanel({
                 {/* Reward Line */}
                 {!isHiddenMystery ? (
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
-                    <span className="text-[#9AB2D1] font-mono-num">
-                      +{quest.reward.xp} خبرة · +{quest.reward.gold} ذهب
-                      {quest.reward.statPoints ? ` · +${quest.reward.statPoints} نقاط` : ''}
+                    <span className="text-[#9AB2D1] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                      <span><span dir="ltr" className="font-mono-num">+{quest.reward.xp}</span> خبرة</span>
+                      <span aria-hidden="true">·</span>
+                      <span><span dir="ltr" className="font-mono-num">+{quest.reward.gold}</span> ذهب</span>
+                      {quest.reward.shards ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span><span dir="ltr" className="font-mono-num">+{quest.reward.shards}</span> شظايا</span>
+                        </>
+                      ) : null}
+                      {quest.reward.statPoints ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span><span dir="ltr" className="font-mono-num">+{quest.reward.statPoints}</span> نقاط</span>
+                        </>
+                      ) : null}
+                      {quest.reward.factionId && quest.reward.factionRep ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#F0CB75]">
+                            <span dir="ltr" className="font-mono-num">+{quest.reward.factionRep}%</span>{' '}
+                            {FACTION_META[quest.reward.factionId].shortLabel}
+                          </span>
+                        </>
+                      ) : null}
                     </span>
 
                     {isCompleted ? (
