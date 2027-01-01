@@ -1,0 +1,249 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Changa", "Tajawal", sans-serif;
+  --font-sans: "Tajawal", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --sys-bg: #050912;
+  --sys-surface: rgba(8, 16, 32, 0.9);
+  --sys-surface-raised: rgba(13, 25, 48, 0.92);
+  --sys-border: rgba(104, 174, 245, 0.28);
+  --sys-border-strong: rgba(104, 174, 245, 0.52);
+  --sys-accent: #4EA8FF;
+  --sys-gold: #E5B85C;
+  --sys-danger: #EF5E61;
+  --sys-success: #3CD19F;
+  --sys-text: #EAF1FA;
+  --sys-muted: #93A7C2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--sys-bg);
+  color: var(--sys-text);
+  margin: 0;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  /* Holographic floating System window styling */
+  .system-window {
+    background: linear-gradient(165deg, rgba(11, 22, 42, 0.91) 0%, rgba(6, 12, 24, 0.94) 100%);
+    border: 1px solid rgba(94, 168, 248, 0.28);
+    box-shadow:
+      0 20px 44px rgba(2, 6, 16, 0.62),
+      inset 0 1px 0 rgba(164, 214, 255, 0.14);
+  }
+
+  .system-window-focused {
+    border-color: rgba(116, 190, 255, 0.54);
+    box-shadow:
+      0 24px 56px rgba(2, 6, 16, 0.72),
+      0 0 0 1px rgba(78, 168, 255, 0.14),
+      inset 0 1px 0 rgba(190, 228, 255, 0.22);
+  }
+
+  .system-window-danger {
+    border-color: rgba(239, 94, 97, 0.48);
+    box-shadow:
+      0 20px 44px rgba(2, 6, 16, 0.68),
+      inset 0 1px 0 rgba(255, 160, 162, 0.16);
+  }
+
+  /* Crisp corner brackets for floating System frames */
+  .system-brackets::before,
+  .system-brackets::after {
+    content: "";
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .system-brackets::before {
+    top: -1px;
+    right: -1px;
+    border-top: 2px solid rgba(118, 190, 255, 0.82);
+    border-right: 2px solid rgba(118, 190, 255, 0.82);
+  }
+
+  .system-brackets::after {
+    bottom: -1px;
+    left: -1px;
+    border-bottom: 2px solid rgba(118, 190, 255, 0.82);
+    border-left: 2px solid rgba(118, 190, 255, 0.82);
+  }
+
+  .system-brackets-gold::before {
+    border-top-color: rgba(229, 184, 92, 0.88);
+    border-right-color: rgba(229, 184, 92, 0.88);
+  }
+
+  .system-brackets-gold::after {
+    border-bottom-color: rgba(229, 184, 92, 0.88);
+    border-left-color: rgba(229, 184, 92, 0.88);
+  }
+
+  .system-brackets-danger::before {
+    border-top-color: rgba(239, 94, 97, 0.88);
+    border-right-color: rgba(239, 94, 97, 0.88);
+  }
+
+  .system-brackets-danger::after {
+    border-bottom-color: rgba(239, 94, 97, 0.88);
+    border-left-color: rgba(239, 94, 97, 0.88);
+  }
+}
+
+/* subtle custom scrollbars inside floating screens */
+.sys-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.sys-scroll::-webkit-scrollbar-track {
+  background: rgba(5, 10, 20, 0.4);
+}
+
+.sys-scroll::-webkit-scrollbar-thumb {
+  background: rgba(94, 168, 248, 0.28);
+  border-radius: 3px;
+}
+
+.sys-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(94, 168, 248, 0.48);
+}
+
+/* Compositor-only entrance and hit animations */
+@keyframes sysSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sysFloatPop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.94);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.03);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-30px) scale(0.96);
+  }
+}
+
+@keyframes sysShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-3px); }
+  90% { transform: translateX(2px); }
+}
+
+@keyframes riftDrift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.75);
+  }
+  20% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-18px, -110px, 0) scale(1.1);
+  }
+}
+
+@keyframes cutsceneFade {
+  from {
+    opacity: 0;
+    transform: scale(1.035);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cutsceneTextRise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sys-in {
+  animation: sysSlideIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-float-pop {
+  animation: sysFloatPop 850ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-sys-shake {
+  animation: sysShake 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-rift-particle {
+  animation: riftDrift var(--dur, 14s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-cutscene-bg {
+  animation: cutsceneFade 750ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-cutscene-text {
+  animation: cutsceneTextRise 620ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sys-in,
+  .animate-float-pop,
+  .animate-sys-shake,
+  .animate-rift-particle,
+  .animate-cutscene-bg,
+  .animate-cutscene-text {
+    animation: none !important;
+    transition: none !important;
+  }
+}

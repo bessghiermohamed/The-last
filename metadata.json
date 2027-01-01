@@ -1,0 +1,6 @@
+{
+  "name": "نِظام الصّحوة",
+  "description": "لعبة قصص تفاعلية مستوحاة من مانهوات تصنيف النظام مع شاشات عائمة وتقسيم المهام والإحصائيات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
