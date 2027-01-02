@@ -1,3 +1,5 @@
+import type { SoundEffect } from './audio';
+
 export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'per' | 'wil';
 
 export type HunterRank = 'E' | 'D' | 'C' | 'B' | 'A' | 'S';
@@ -263,6 +265,75 @@ export interface CutsceneData {
   subtitle: string;
   scene: SceneKey;
   portraitId?: CharacterId;
+}
+
+/** Camera move applied to the backdrop of a cinematic shot. */
+export type CinematicCamera =
+  | 'push_in'
+  | 'pull_out'
+  | 'pan_left'
+  | 'pan_right'
+  | 'drift';
+
+/** A single staged beat inside a cinematic sequence. */
+export interface CinematicShot {
+  id: string;
+  /** Milliseconds the shot stays on screen before auto-advancing. */
+  durationMs: number;
+  /** Backdrop image (absolute asset path) or a SceneKey used for lookup. */
+  image?: string;
+  scene?: SceneKey;
+  /** Character portrait shown in a gilded frame, if any. */
+  portraitId?: CharacterId;
+  /** Large centered impact word, e.g. «انهض». */
+  bigWord?: string;
+  kicker?: string;
+  title?: string;
+  /** Subtitle lines revealed one after another. */
+  lines?: string[];
+  /** Compact stat chips rendered under the text block. */
+  badges?: Array<{ label: string; value: string }>;
+  camera?: CinematicCamera;
+  /** Accent colour for glows, rules and highlights. */
+  accentHex?: string;
+  /** White/amber impact flash on shot entry. */
+  flash?: boolean;
+  /** Camera shake on shot entry. */
+  shake?: boolean;
+  /** Extra darkening under the title block so text stays legible. */
+  vignette?: 'soft' | 'strong';
+  /** Sound effect fired when the shot becomes active. */
+  sfx?: SoundEffect;
+}
+
+/** A fully staged, playable cinematic. */
+export interface CinematicSequence {
+  id: string;
+  /** Short label for the sequence, shown in the top bar. */
+  label: string;
+  /** Chapter / episode line shown above the label. */
+  kicker?: string;
+  accentHex: string;
+  shots: CinematicShot[];
+  skipLabel?: string;
+  endLabel?: string;
+}
+
+/** Runtime values needed to stage the shadow-extraction cinematic. */
+export interface AriseCinematicContext {
+  shadowName: string;
+  shadowTitle: string;
+  rank: HunterRank;
+  accentHex?: string;
+  bossId?: string;
+  bossName?: string;
+  level?: number;
+  powerBonus?: number;
+  attackBonus?: number;
+  breakBonus?: number;
+  /** Slots still free in the active shadow squad (0–3). */
+  activeCount?: number;
+  shardCost?: number;
 }
 
 export interface AiStoryTurn {
