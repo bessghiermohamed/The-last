@@ -8,6 +8,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { CinematicPlayer } from './components/CinematicPlayer';
 import { CutsceneOverlay } from './components/CutsceneOverlay';
 import { FloatingWindow } from './components/FloatingWindow';
 import { OutcomeModal, PauseModal } from './components/Modals';
@@ -33,7 +34,9 @@ import {
   type CloudSavePayload,
 } from './firebase';
 import { playSfx, setAmbientSoundscape, speakArabicText, stopSpeech } from './game/audio';
+import { buildShadowAriseCinematic } from './game/cinematicData';
 import { LOYALTY_REWARDS, REGIONAL_ENEMIES } from './game/economyData';
+import { SHADOW_TEMPLATES } from './game/expansionData';
 import {
   SAVE_STORAGE_KEY,
   advanceQuestObjective,
@@ -85,6 +88,7 @@ import {
 import type {
   AiStoryTurn,
   CharacterId,
+  CinematicSequence,
   CutsceneData,
   DesktopLayoutPreset,
   FloatingWindowId,
@@ -92,6 +96,7 @@ import type {
   HunterClassId,
   NpcChatReply,
   PuzzleId,
+  ShadowSoldier,
   StatKey,
   StoryChoice,
   WindowLayoutMap,
@@ -237,7 +242,8 @@ export default function App() {
 
   const [game, setGame] = useState<GameState>(() => {
     const params = new URLSearchParams(window.location.search);
-    const autostart = params.get('autostart') === '1';
+    const autostart =
+      params.get('autostart') === '1' || params.get('cinematic') === 'arise';
     if (autostart) {
       const fresh = createInitialGameState('طارق');
       return { ...fresh, phase: 'playing' };
@@ -257,6 +263,27 @@ export default function App() {
   const [activePuzzleId, setActivePuzzleId] = useState<PuzzleId | null>(null);
   const [pendingChoiceAfterPuzzle, setPendingChoiceAfterPuzzle] = useState<StoryChoice | null>(null);
   const [activeCutscene, setActiveCutscene] = useState<CutsceneData | null>(null);
+  const [activeCinematic, setActiveCinematic] = useState<CinematicSequence | null>(() => {
+    // Dev/QA entry point: open the game straight into the ARISE cinematic.
+    // e.g. http://localhost:3000/?cinematic=arise
+    const requested = new URLSearchParams(window.location.search).get('cinematic');
+    if (requested !== 'arise') return null;
+    const demo = SHADOW_TEMPLATES.stone_sentinel;
+    return buildShadowAriseCinematic({
+      shadowName: demo.name,
+      shadowTitle: demo.title,
+      rank: demo.rank,
+      accentHex: demo.accentHex,
+      bossId: demo.bossId,
+      bossName: COMBAT_ENEMIES[demo.bossId]?.name,
+      level: 1,
+      powerBonus: demo.powerBonus,
+      attackBonus: demo.attackBonus,
+      breakBonus: demo.breakBonus,
+      activeCount: 1,
+      shardCost: 2,
+    });
+  });
   const [activeNpcChatId, setActiveNpcChatId] = useState<CharacterId | null>(null);
   const [npcChatSuggestions, setNpcChatSuggestions] = useState<Partial<Record<CharacterId, string[]>>>({});
   const [npcChatLoading, setNpcChatLoading] = useState(false);
@@ -274,6 +301,11 @@ export default function App() {
   const cloudSyncTimerRef = useRef<number | null>(null);
   const fxTimerRef = useRef<number | null>(null);
   const lastNarratedKeyRef = useRef<string>('');
+  /**
+   * Set when an extraction actually succeeds, then consumed by the effect
+   * below so the «انهض» cinematic never fires on hydration or cloud restore.
+   */
+  const pendingAriseRef = useRef<ShadowSoldier | null>(null);
 
   const triggerFxPulse = useCallback((label: string, sub: string) => {
     setFxPulse({ id: Date.now(), label, sub });
@@ -318,7 +350,13 @@ export default function App() {
 
   // Arabic Web Speech Narration for active story / AI turn
   useEffect(() => {
-    if (game.phase !== 'playing' || !game.narrationOn || game.muted || game.combat) {
+    if (
+      game.phase !== 'playing' ||
+      !game.narrationOn ||
+      game.muted ||
+      game.combat ||
+      activeCinematic
+    ) {
       stopSpeech();
       return;
     }
@@ -336,6 +374,7 @@ export default function App() {
       }
     }
   }, [
+    activeCinematic,
     game.activeAiTurn,
     game.aiHistory.length,
     game.combat,
@@ -897,6 +936,7 @@ export default function App() {
         const next = extractShadowFromBoss(prev, bossId, Math.random);
         if (next.shadows.length > prevCount) {
           const added = next.shadows[next.shadows.length - 1];
+          pendingAriseRef.current = added;
           playSfx('arise', prev.muted);
           triggerFxPulse('انهض! (Arise)', `انضم «${added.name}» إلى جيش ظلالك`);
         } else if (next !== prev) {
@@ -907,6 +947,31 @@ export default function App() {
     },
     [triggerFxPulse]
   );
+
+  // Stage the cinematic «انهض» sequence right after a successful extraction.
+  useEffect(() => {
+    const added = pendingAriseRef.current;
+    if (!added) return;
+    pendingAriseRef.current = null;
+    const boss = COMBAT_ENEMIES[added.bossId];
+    setActiveCinematic(
+      buildShadowAriseCinematic({
+        shadowName: added.name,
+        shadowTitle: added.title,
+        rank: added.rank,
+        accentHex: added.accentHex,
+        bossId: added.bossId,
+        bossName: boss?.name,
+        level: added.level,
+        powerBonus: added.powerBonus,
+        attackBonus: added.attackBonus,
+        breakBonus: added.breakBonus,
+        activeCount: game.shadows.filter((s) => s.active).length,
+      })
+    );
+    // `game.shadows` is the commit point for the extraction that queued the ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game.shadows]);
 
   const handleDismissShadowExtract = useCallback(() => {
     setGame((prev) => dismissShadowExtractPrompt(prev));
@@ -1177,6 +1242,9 @@ export default function App() {
 
       if (inInput) return;
 
+      // The cinematic player owns every key while it is on screen.
+      if (activeCinematic) return;
+
       if (e.key === 'Escape') {
         if (activeCutscene) {
           setActiveCutscene(null);
@@ -1217,6 +1285,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeCinematic,
     activeCutscene,
     activePuzzleId,
     game.phase,
@@ -1977,6 +2046,15 @@ export default function App() {
         <CutsceneOverlay
           cutscene={activeCutscene}
           onDismiss={() => setActiveCutscene(null)}
+        />
+      ) : null}
+
+      {/* Cinematic Sequence Player */}
+      {activeCinematic ? (
+        <CinematicPlayer
+          sequence={activeCinematic}
+          muted={game.muted}
+          onFinish={() => setActiveCinematic(null)}
         />
       ) : null}
 
