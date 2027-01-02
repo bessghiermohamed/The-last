@@ -9,14 +9,17 @@ import type {
   TitleDef,
 } from './types';
 
+const imageUrl = (fileName: string) =>
+  `${import.meta.env.BASE_URL}src/assets/images/${fileName}`;
+
 export const BOSS_IMAGES: Record<string, string> = {
-  stone_sentinel: '/src/assets/images/boss_stone_sentinel_1798835319604.jpg',
-  temple_knight: '/src/assets/images/boss_temple_knight_1798835322799.jpg',
-  gate_wolf: '/src/assets/images/boss_gate_wolf_1798835321863.jpg',
-  frost_wyrm: '/src/assets/images/boss_frost_wyrm_1798835323450.jpg',
-  academy_automaton: '/src/assets/images/boss_academy_automaton_1798835322836.jpg',
-  harbor_leviathan: '/src/assets/images/boss_harbor_leviathan_1798835323881.jpg',
-  throne_warden: '/src/assets/images/char_warden_1798832353937.jpg',
+  stone_sentinel: imageUrl('boss_stone_sentinel_1798835319604.jpg'),
+  temple_knight: imageUrl('boss_temple_knight_1798835322799.jpg'),
+  gate_wolf: imageUrl('boss_gate_wolf_1798835321863.jpg'),
+  frost_wyrm: imageUrl('boss_frost_wyrm_1798835323450.jpg'),
+  academy_automaton: imageUrl('boss_academy_automaton_1798835322836.jpg'),
+  harbor_leviathan: imageUrl('boss_harbor_leviathan_1798835323881.jpg'),
+  throne_warden: imageUrl('char_warden_1798832353937.jpg'),
 };
 
 export const STATUS_META: Record<StatusEffectId, { label: string; colorHex: string }> = {

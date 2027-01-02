@@ -14,21 +14,24 @@ import type {
   WorldRegion,
 } from './types';
 
-export const WORLD_ATLAS_IMAGE = '/src/assets/images/scene_world_atlas_1798832355213.jpg';
+const imageUrl = (fileName: string) =>
+  `${import.meta.env.BASE_URL}src/assets/images/${fileName}`;
+
+export const WORLD_ATLAS_IMAGE = imageUrl('scene_world_atlas_1798832355213.jpg');
 
 export const CHARACTER_IMAGES: Record<CharacterId, string> = {
-  lian: '/src/assets/images/char_lian_1798832353232.jpg',
-  warden: '/src/assets/images/char_warden_1798832353937.jpg',
-  karim: '/src/assets/images/char_karim_1798832356708.jpg',
-  oracle: '/src/assets/images/char_oracle_1798832355124.jpg',
-  nadia: '/src/assets/images/char_nadia_1798833201735.jpg',
-  zayd: '/src/assets/images/char_zayd_1798833202087.jpg',
-  salma: '/src/assets/images/char_salma_1798833204247.jpg',
-  rashid: '/src/assets/images/char_rashid_1798833202965.jpg',
-  layla: '/src/assets/images/char_layla_1798833217564.jpg',
-  faris: '/src/assets/images/char_faris_1798833217834.jpg',
-  youssef: '/src/assets/images/char_youssef_1798833218162.jpg',
-  mira: '/src/assets/images/char_mira_1798833218886.jpg',
+  lian: imageUrl('char_lian_1798832353232.jpg'),
+  warden: imageUrl('char_warden_1798832353937.jpg'),
+  karim: imageUrl('char_karim_1798832356708.jpg'),
+  oracle: imageUrl('char_oracle_1798832355124.jpg'),
+  nadia: imageUrl('char_nadia_1798833201735.jpg'),
+  zayd: imageUrl('char_zayd_1798833202087.jpg'),
+  salma: imageUrl('char_salma_1798833204247.jpg'),
+  rashid: imageUrl('char_rashid_1798833202965.jpg'),
+  layla: imageUrl('char_layla_1798833217564.jpg'),
+  faris: imageUrl('char_faris_1798833217834.jpg'),
+  youssef: imageUrl('char_youssef_1798833218162.jpg'),
+  mira: imageUrl('char_mira_1798833218886.jpg'),
 };
 
 export const WORLD_WEATHER_META: Record<
@@ -572,15 +575,15 @@ export const CHAPTER_CUTSCENES: Record<number, CutsceneData> = {
 };
 
 export const SCENE_IMAGES: Record<SceneKey, string> = {
-  title: '/src/assets/images/title_bg_1798831511492.jpg',
-  subway: '/src/assets/images/scene_subway_awakening_1798831510666.jpg',
-  double_dungeon: '/src/assets/images/scene_double_dungeon_1798831511788.jpg',
-  guild_gate: '/src/assets/images/scene_guild_gate_1798831512209.jpg',
-  shadow_citadel: '/src/assets/images/scene_shadow_citadel_1798831512303.jpg',
-  crimson_market: '/src/assets/images/scene_crimson_market_1798833202900.jpg',
-  frost_peaks: '/src/assets/images/scene_frost_peaks_1798833203322.jpg',
-  aurora_academy: '/src/assets/images/scene_aurora_academy_1798833216011.jpg',
-  sunken_harbor: '/src/assets/images/scene_sunken_harbor_1798833218887.jpg',
+  title: imageUrl('title_bg_1798831511492.jpg'),
+  subway: imageUrl('scene_subway_awakening_1798831510666.jpg'),
+  double_dungeon: imageUrl('scene_double_dungeon_1798831511788.jpg'),
+  guild_gate: imageUrl('scene_guild_gate_1798831512209.jpg'),
+  shadow_citadel: imageUrl('scene_shadow_citadel_1798831512303.jpg'),
+  crimson_market: imageUrl('scene_crimson_market_1798833202900.jpg'),
+  frost_peaks: imageUrl('scene_frost_peaks_1798833203322.jpg'),
+  aurora_academy: imageUrl('scene_aurora_academy_1798833216011.jpg'),
+  sunken_harbor: imageUrl('scene_sunken_harbor_1798833218887.jpg'),
 };
 
 export const STAT_META: Record<
